@@ -14,3 +14,4 @@ node-compile-cache/
 .cozeproj/reduction
 .preview
 node_modules
+*.apk

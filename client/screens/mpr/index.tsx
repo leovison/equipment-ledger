@@ -200,12 +200,13 @@ export default function MprPage() {
       </View>
 
       {/* 报警筛选 */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        className="mt-3 px-4"
-        contentContainerStyle={{ gap: 8 }}
-      >
+      <View>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          className="mt-3 px-4"
+          contentContainerStyle={{ gap: 8 }}
+        >
         <Chip variant={alarmFilter === 'all' ? 'primary' : 'soft'} onPress={() => setAlarmFilter('all')}>
           <Chip.Label>全部</Chip.Label>
         </Chip>
@@ -215,7 +216,8 @@ export default function MprPage() {
         <Chip variant={alarmFilter === 'none' ? 'primary' : 'soft'} onPress={() => setAlarmFilter(alarmFilter === 'none' ? 'all' : 'none')}>
           <Chip.Label>无报警</Chip.Label>
         </Chip>
-      </ScrollView>
+        </ScrollView>
+      </View>
 
       {/* 统计 */}
       <View className="px-4 pt-3 pb-1">
