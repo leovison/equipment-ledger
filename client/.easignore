@@ -4,3 +4,9 @@ node_modules/
 .eslintcache
 logs/
 *.tsbuildinfo
+
+# 软链 node_modules 也需排除（无斜杠匹配任意层级）
+node_modules
+
+*.apk
+*.aab
