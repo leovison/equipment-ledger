@@ -95,7 +95,7 @@ export default function ScanPage() {
             {permission?.granted === false ? (
               <>
                 <Text className="text-gray-400 text-sm mt-1 text-center">
-                  需要相机权限才能扫描{isMpr ? 'MPR 记录' : '设备'}编码二维码/条码
+                  需要相机权限才能扫描{isMpr ? 'PMS 记录' : '设备'}编码二维码/条码
                 </Text>
                 <Pressable
                   onPress={requestPermission}
@@ -119,7 +119,7 @@ export default function ScanPage() {
               <View className="absolute inset-0 bg-black/10" style={styles.scanArea} />
             </View>
             <Text className="text-white/80 text-sm mt-6 text-center px-10">
-              将{isMpr ? 'MPR 记录' : '设备'}编码二维码或条码对准扫描框
+              将{isMpr ? 'PMS 记录' : '设备'}编码二维码或条码对准扫描框
             </Text>
           </View>
         ) : null}

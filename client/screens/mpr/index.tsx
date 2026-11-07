@@ -174,7 +174,7 @@ export default function MprPage() {
         <View className="flex-row items-center justify-between">
           <View className="flex-row items-center gap-2">
             <Ionicons name="pulse" size={22} color="#FFFFFF" />
-            <Text className="text-white text-xl font-bold">MPR 台账</Text>
+            <Text className="text-white text-xl font-bold">PMS</Text>
           </View>
           <View className="flex-row items-center gap-3">
             <Pressable onPress={() => router.push('/import', { type: 'mpr' })} className="p-1.5 active:opacity-70">
@@ -243,12 +243,12 @@ export default function MprPage() {
           <View className="items-center py-20 px-8">
             <Ionicons name="pulse-outline" size={56} color="#C3CBD9" />
             <Text className="text-foreground font-medium mt-4 text-base">
-              {keyword || alarmFilter !== 'all' ? '没有匹配的记录' : '暂无 MPR 数据'}
+              {keyword || alarmFilter !== 'all' ? '没有匹配的记录' : '暂无 PMS 数据'}
             </Text>
             <Text className="text-muted text-sm mt-1 text-center">
               {keyword || alarmFilter !== 'all'
                 ? '请调整搜索关键词或筛选条件'
-                : '点击右上角 + 新增，或导入 MPR 清单'}
+                : '点击右上角 + 新增，或导入 PMS 清单'}
             </Text>
             {!keyword && alarmFilter === 'all' ? (
               <View className="flex-row gap-3 mt-5">

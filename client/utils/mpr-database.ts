@@ -67,6 +67,12 @@ function initMprTables(): void {
     CREATE INDEX IF NOT EXISTS idx_mpr_code ON mpr(code);
     CREATE INDEX IF NOT EXISTS idx_mpr_seq ON mpr(seq);
   `);
+  // 升版增量：编码作为唯一识别码，增加唯一索引（兼容旧数据存在重复编码的情况，不删数据、不重建表）
+  try {
+    database.execSync('CREATE UNIQUE INDEX IF NOT EXISTS idx_mpr_code_unique ON mpr(code)');
+  } catch {
+    // 旧数据存在重复编码时跳过唯一索引；应用层新增/修改仍会校验编码唯一
+  }
 }
 
 function parseImages(raw: string): string[] {
@@ -153,13 +159,25 @@ async function nextSeq(database: SQLite.SQLiteDatabase): Promise<number> {
 }
 
 /**
- * 新增 MPR 记录；code 为空时自动生成编码
+ * 新增 MPR 记录；序号自动生成，编码作为唯一识别码（重复编码拒绝）
  */
 export async function createMpr(input: MprInput): Promise<MprRecord> {
   const database = getMprDb();
   const now = new Date().toISOString();
-  const seq = input.seq && input.seq > 0 ? input.seq : await nextSeq(database);
-  const code = input.code.trim() || `MPR-${Date.now()}`;
+  // 序号自动生成，忽略外部传入的 seq
+  const seq = await nextSeq(database);
+  let code = input.code.trim();
+  if (!code) {
+    // 编码为空时自动生成唯一编码
+    do {
+      code = `MPR-${Date.now()}${Math.floor(Math.random() * 1000)}`;
+    } while (await getMprByCode(code));
+  } else {
+    const existing = await getMprByCode(code);
+    if (existing) {
+      throw new Error(`编码已存在：${code}`);
+    }
+  }
   const images = JSON.stringify(input.images ?? []);
 
   const result = await database.runAsync(
@@ -193,6 +211,14 @@ export async function updateMpr(id: number, input: Partial<MprInput>): Promise<M
   if (!current) return null;
 
   const now = new Date().toISOString();
+  // 编码唯一识别：修改编码时校验是否被其他记录占用
+  const newCode = input.code?.trim() || current.code;
+  if (newCode !== current.code) {
+    const dup = await getMprByCode(newCode);
+    if (dup && dup.id !== id) {
+      throw new Error(`编码已存在：${newCode}`);
+    }
+  }
   const images = input.images !== undefined
     ? JSON.stringify(input.images)
     : current.images.length > 0
@@ -204,8 +230,9 @@ export async function updateMpr(id: number, input: Partial<MprInput>): Promise<M
        seq = ?, code = ?, name = ?, range = ?, set_value = ?,
        alarm = ?, remark = ?, images = ?, updated_at = ?
      WHERE id = ?`,
-    input.seq && input.seq > 0 ? input.seq : current.seq,
-    input.code?.trim() || current.code,
+    // 序号保持原值（自动生成，不允许修改）
+    current.seq,
+    newCode,
     input.name?.trim() ?? current.name,
     input.range?.trim() ?? current.range,
     input.set_value?.trim() ?? current.set_value,

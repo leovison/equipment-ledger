@@ -77,6 +77,12 @@ function initTables(): void {
     CREATE INDEX IF NOT EXISTS idx_equipment_code ON equipment(code);
     CREATE INDEX IF NOT EXISTS idx_equipment_seq ON equipment(seq);
   `);
+  // 升版增量：编码作为唯一识别码，增加唯一索引（兼容旧数据存在重复编码的情况，不删数据、不重建表）
+  try {
+    database.execSync('CREATE UNIQUE INDEX IF NOT EXISTS idx_equipment_code_unique ON equipment(code)');
+  } catch {
+    // 旧数据存在重复编码时跳过唯一索引；应用层新增/修改仍会校验编码唯一
+  }
 }
 
 function parseImages(raw: string): string[] {
@@ -163,13 +169,25 @@ async function nextSeq(database: SQLite.SQLiteDatabase): Promise<number> {
 }
 
 /**
- * 新增设备记录；code 为空时自动生成编码
+ * 新增设备记录；序号自动生成，编码作为唯一识别码（重复编码拒绝）
  */
 export async function createEquipment(input: EquipmentInput): Promise<Equipment> {
   const database = getDb();
   const now = new Date().toISOString();
-  const seq = input.seq && input.seq > 0 ? input.seq : await nextSeq(database);
-  const code = input.code.trim() || `EQ-${Date.now()}`;
+  // 序号自动生成，忽略外部传入的 seq
+  const seq = await nextSeq(database);
+  let code = input.code.trim();
+  if (!code) {
+    // 编码为空时自动生成唯一编码
+    do {
+      code = `EQ-${Date.now()}${Math.floor(Math.random() * 1000)}`;
+    } while (await getEquipmentByCode(code));
+  } else {
+    const existing = await getEquipmentByCode(code);
+    if (existing) {
+      throw new Error(`编码已存在：${code}`);
+    }
+  }
   const images = JSON.stringify(input.images ?? []);
 
   const result = await database.runAsync(
@@ -205,6 +223,14 @@ export async function updateEquipment(id: number, input: Partial<EquipmentInput>
   if (!current) return null;
 
   const now = new Date().toISOString();
+  // 编码唯一识别：修改编码时校验是否被其他记录占用
+  const newCode = input.code?.trim() || current.code;
+  if (newCode !== current.code) {
+    const dup = await getEquipmentByCode(newCode);
+    if (dup && dup.id !== id) {
+      throw new Error(`编码已存在：${newCode}`);
+    }
+  }
   const images = input.images !== undefined
     ? JSON.stringify(input.images)
     : current.images.length > 0
@@ -216,8 +242,9 @@ export async function updateEquipment(id: number, input: Partial<EquipmentInput>
        seq = ?, code = ?, name = ?, body_location = ?, operator_location = ?,
        power_location = ?, gas_location = ?, level = ?, remark = ?, images = ?, updated_at = ?
      WHERE id = ?`,
-    input.seq && input.seq > 0 ? input.seq : current.seq,
-    input.code?.trim() || current.code,
+    // 序号保持原值（自动生成，不允许修改）
+    current.seq,
+    newCode,
     input.name?.trim() ?? current.name,
     input.body_location?.trim() ?? current.body_location,
     input.operator_location?.trim() ?? current.operator_location,

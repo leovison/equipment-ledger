@@ -146,7 +146,6 @@ function EquipmentForm({
   const [loading, setLoading] = useState(isEdit);
   const [saving, setSaving] = useState(false);
 
-  const [seq, setSeq] = useState('');
   const [code, setCode] = useState(initialCode ?? '');
   const [name, setName] = useState(initialName ?? '');
   const [bodyLocation, setBodyLocation] = useState('');
@@ -162,7 +161,6 @@ function EquipmentForm({
     (async () => {
       const data = await getEquipmentById(Number(id));
       if (data) {
-        setSeq(data.seq ? String(data.seq) : '');
         setCode(data.code);
         setName(data.name);
         setBodyLocation(data.body_location);
@@ -186,7 +184,6 @@ function EquipmentForm({
     setSaving(true);
     try {
       const input = {
-        seq: seq.trim() ? Number(seq) : undefined,
         code,
         name,
         body_location: bodyLocation,
@@ -210,7 +207,7 @@ function EquipmentForm({
     } finally {
       setSaving(false);
     }
-  }, [seq, code, name, bodyLocation, operatorLocation, powerLocation, gasLocation, level, remark, imagePicker.images, isEdit, id, router]);
+  }, [code, name, bodyLocation, operatorLocation, powerLocation, gasLocation, level, remark, imagePicker.images, isEdit, id, router]);
 
   if (loading) {
     return (
@@ -235,20 +232,10 @@ function EquipmentForm({
         contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 60 }}
       >
         <View className="bg-surface rounded-xl border border-separator p-4 mb-4 gap-3">
-          <View className="flex-row gap-3">
-            <View className="flex-1">
-              <TextField>
-                <Label>序号</Label>
-                <Input value={seq} onChangeText={setSeq} placeholder="自动生成" keyboardType="number-pad" inputMode="numeric" />
-              </TextField>
-            </View>
-            <View className="flex-1">
-              <TextField>
-                <Label>分级</Label>
-                <Input value={level} onChangeText={setLevel} placeholder="如 Ⅰ / A / 1" />
-              </TextField>
-            </View>
-          </View>
+          <TextField>
+            <Label>分级</Label>
+            <Input value={level} onChangeText={setLevel} placeholder="如 Ⅰ / A / 1" />
+          </TextField>
           <View className="flex-row flex-wrap gap-1.5">
             {LEVEL_OPTIONS.map((lv) => (
               <Pressable
@@ -307,7 +294,7 @@ function EquipmentForm({
   );
 }
 
-/** MPR 表单 */
+/** PMS 表单 */
 function MprForm({
   id,
   initialCode,
@@ -321,7 +308,6 @@ function MprForm({
   const [loading, setLoading] = useState(isEdit);
   const [saving, setSaving] = useState(false);
 
-  const [seq, setSeq] = useState('');
   const [code, setCode] = useState(initialCode ?? '');
   const [name, setName] = useState('');
   const [range, setRange] = useState('');
@@ -335,7 +321,6 @@ function MprForm({
     (async () => {
       const data = await getMprById(Number(id));
       if (data) {
-        setSeq(data.seq ? String(data.seq) : '');
         setCode(data.code);
         setName(data.name);
         setRange(data.range);
@@ -357,7 +342,6 @@ function MprForm({
     setSaving(true);
     try {
       const input = {
-        seq: seq.trim() ? Number(seq) : undefined,
         code,
         name,
         range,
@@ -371,7 +355,7 @@ function MprForm({
         Toast.show({ type: 'success', text1: '修改已保存', position: 'bottom' });
       } else {
         const created = await createMpr(input);
-        Toast.show({ type: 'success', text1: '已新增 MPR 记录', text2: created.code, position: 'bottom' });
+        Toast.show({ type: 'success', text1: '已新增 PMS 记录', text2: created.code, position: 'bottom' });
       }
       router.back();
     } catch (e) {
@@ -379,7 +363,7 @@ function MprForm({
     } finally {
       setSaving(false);
     }
-  }, [seq, code, name, range, setValue, alarm, remark, imagePicker.images, isEdit, id, router]);
+  }, [code, name, range, setValue, alarm, remark, imagePicker.images, isEdit, id, router]);
 
   if (loading) {
     return (
@@ -392,7 +376,7 @@ function MprForm({
   return (
     <>
       <NuclearHeader
-        title={isEdit ? '修改 MPR 记录' : '新增 MPR 记录'}
+        title={isEdit ? '修改 PMS 记录' : '新增 PMS 记录'}
         onBack={() => router.back()}
         actionLabel={saving ? '保存中…' : '保存'}
         onAction={handleSave}
@@ -404,17 +388,9 @@ function MprForm({
         contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 60 }}
       >
         <View className="bg-surface rounded-xl border border-separator p-4 mb-4 gap-3">
-          <View className="flex-row gap-3">
-            <View className="flex-1">
-              <TextField>
-                <Label>序号</Label>
-                <Input value={seq} onChangeText={setSeq} placeholder="自动生成" keyboardType="number-pad" inputMode="numeric" />
-              </TextField>
-            </View>
-          </View>
           <TextField>
             <Label>编码 *</Label>
-            <Input value={code} onChangeText={setCode} placeholder="MPR 唯一编码，可扫码自动填入" />
+            <Input value={code} onChangeText={setCode} placeholder="PMS 唯一编码，可扫码自动填入" />
           </TextField>
           <TextField>
             <Label>名称 *</Label>

@@ -190,7 +190,7 @@ export default function HomePage() {
         <View className="flex-row items-center justify-between">
           <View className="flex-row items-center gap-2">
             <Ionicons name="nuclear" size={22} color="#FFFFFF" />
-            <Text className="text-white text-xl font-bold">设备台账</Text>
+            <Text className="text-white text-xl font-bold">EQS</Text>
           </View>
           <View className="flex-row items-center gap-3">
             <Pressable onPress={() => router.push('/import')} className="p-1.5 active:opacity-70">

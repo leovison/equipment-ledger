@@ -113,7 +113,7 @@ export default function ImportPage() {
 
   return (
     <Screen statusBarStyle="light" safeAreaEdges={['left', 'right']}>
-      <NuclearHeader title={isMpr ? '导入 MPR 清单' : '导入设备清单'} onBack={() => router.back()} />
+      <NuclearHeader title={isMpr ? '导入 PMS 清单' : '导入设备清单'} onBack={() => router.back()} />
 
       <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 120 }}>
         <View className="bg-surface rounded-xl border border-separator p-4 mb-4">

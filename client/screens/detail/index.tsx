@@ -175,7 +175,7 @@ function EquipmentDetail({ id }: { id: number }) {
   );
 }
 
-/** MPR 详情 */
+/** PMS 详情 */
 function MprDetail({ id }: { id: number }) {
   const router = useSafeRouter();
   const insets = useSafeAreaInsets();
@@ -197,7 +197,7 @@ function MprDetail({ id }: { id: number }) {
 
   const handleDelete = useCallback(() => {
     if (!item) return;
-    Alert.alert('删除 MPR 记录', `确定删除「${item.name || item.code}」？删除后不可恢复。`, [
+    Alert.alert('删除 PMS 记录', `确定删除「${item.name || item.code}」？删除后不可恢复。`, [
       { text: '取消', style: 'cancel' },
       {
         text: '删除',
@@ -222,7 +222,7 @@ function MprDetail({ id }: { id: number }) {
   return (
     <>
       <NuclearHeader
-        title={item.name || 'MPR 详情'}
+        title={item.name || 'PMS 详情'}
         onBack={() => router.back()}
         right={
           <View className="flex-row items-center gap-3">
