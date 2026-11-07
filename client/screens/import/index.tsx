@@ -36,6 +36,8 @@ export default function ImportPage() {
           'text/csv',
           'text/comma-separated-values',
           'text/plain',
+          // 部分 Android 文件管理器/网盘下载的文件 MIME 为 octet-stream，需兜底允许选择
+          'application/octet-stream',
         ],
         copyToCacheDirectory: true,
         multiple: false,

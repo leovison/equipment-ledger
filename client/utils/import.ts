@@ -133,6 +133,63 @@ function mapRows(rows: Record<string, unknown>[], rawHeaders: string[]): Equipme
 }
 
 /**
+ * 读取所选文件内容为 base64：
+ * - content:// 等非 file:// URI 先复制到应用缓存再读取（部分 Android 文件提供器返回 content URI）
+ * - 读取结果为空时抛出可操作的错误
+ */
+async function readFileBase64(uri: string, fileName: string): Promise<string> {
+  let targetUri = uri;
+  if (!targetUri.startsWith('file://')) {
+    const cacheDir = `${FileSystem.cacheDirectory}import/`;
+    await FileSystem.makeDirectoryAsync(cacheDir, { intermediates: true }).catch(() => {
+      // 目录已存在时忽略
+    });
+    const extMatch = /\.([a-z0-9]+)$/i.exec(fileName);
+    const ext = extMatch ? extMatch[1].toLowerCase() : 'xlsx';
+    targetUri = `${cacheDir}${Date.now()}.${ext}`;
+    try {
+      await FileSystem.copyAsync({ from: uri, to: targetUri });
+    } catch {
+      throw new Error('无法读取所选文件（文件提供器未授权），请换一个文件管理器或重新选择');
+    }
+    const check = await FileSystem.getInfoAsync(targetUri);
+    if (!check.exists) {
+      throw new Error('无法读取所选文件，请重新选择');
+    }
+  }
+  const base64 = await FileSystem.readAsStringAsync(targetUri, {
+    encoding: FileSystem.EncodingType.Base64,
+  });
+  if (!base64 || base64.length < 16) {
+    throw new Error('文件内容为空或读取失败，请确认文件可以正常打开');
+  }
+  return base64;
+}
+
+/**
+ * 解析 Excel/CSV 内容；将 SheetJS 原始异常转换为用户可理解的提示
+ */
+function readWorkbook(base64: string): XLSX.WorkBook {
+  try {
+    return XLSX.read(base64, { type: 'base64' });
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : '未知错误';
+    if (/Unsupported ZIP|Invalid HTML/i.test(msg)) {
+      throw new Error('文件不是有效的 Excel/CSV 文件，请确认选择的是 .xlsx / .xls / .csv 文件');
+    }
+    throw new Error(`文件解析失败：${msg}`);
+  }
+}
+
+/** 取工作簿的第一个工作表（兼容 SheetNames 为空但 Sheets 有内容的异常文件） */
+function firstSheetOf(workbook: XLSX.WorkBook): XLSX.WorkSheet | null {
+  const sheetNames = (workbook.SheetNames ?? []) as string[];
+  const firstKey = sheetNames[0] ?? Object.keys(workbook.Sheets ?? {})[0];
+  if (!firstKey) return null;
+  return workbook.Sheets[firstKey] ?? null;
+}
+
+/**
  * 解析文件内容（xlsx/xls/csv）
  */
 export async function parseImportFile(
@@ -144,19 +201,11 @@ export async function parseImportFile(
     throw new Error('Web 端导入暂不支持，请在手机端使用');
   }
 
-  const info = await FileSystem.getInfoAsync(uri);
-  if (!info.exists) {
-    throw new Error('无法读取所选文件，请重试');
-  }
-
-  const base64 = await FileSystem.readAsStringAsync(uri, {
-    encoding: FileSystem.EncodingType.Base64,
-  });
-
-  const workbook = XLSX.read(base64, { type: 'base64' });
-  const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
+  const base64 = await readFileBase64(uri, fileName);
+  const workbook = readWorkbook(base64);
+  const firstSheet = firstSheetOf(workbook);
   if (!firstSheet) {
-    throw new Error('文件中没有可读取的工作表');
+    throw new Error('未能识别文件中的工作表：请确认文件为 Excel（.xlsx/.xls）或 CSV 格式，且包含至少一个工作表');
   }
 
   const matrix = XLSX.utils.sheet_to_json<unknown[]>(firstSheet, {
@@ -307,19 +356,11 @@ export async function parseMprImportFile(
     throw new Error('Web 端导入暂不支持，请在手机端使用');
   }
 
-  const info = await FileSystem.getInfoAsync(uri);
-  if (!info.exists) {
-    throw new Error('无法读取所选文件，请重试');
-  }
-
-  const base64 = await FileSystem.readAsStringAsync(uri, {
-    encoding: FileSystem.EncodingType.Base64,
-  });
-
-  const workbook = XLSX.read(base64, { type: 'base64' });
-  const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
+  const base64 = await readFileBase64(uri, fileName);
+  const workbook = readWorkbook(base64);
+  const firstSheet = firstSheetOf(workbook);
   if (!firstSheet) {
-    throw new Error('文件中没有可读取的工作表');
+    throw new Error('未能识别文件中的工作表：请确认文件为 Excel（.xlsx/.xls）或 CSV 格式，且包含至少一个工作表');
   }
 
   const matrix = XLSX.utils.sheet_to_json<unknown[]>(firstSheet, {
