@@ -1,7 +1,7 @@
 import * as FileSystem from 'expo-file-system/legacy';
-import * as XLSX from 'xlsx';
 import { Platform } from 'react-native';
 import { EquipmentInput } from './database';
+import { readSpreadsheetRows } from './spreadsheet';
 
 /**
  * 清单导入解析：
@@ -167,78 +167,9 @@ async function readFileBase64(uri: string, fileName: string): Promise<string> {
 }
 
 /**
- * 解析 Excel/CSV 内容；将 SheetJS 原始异常转换为用户可理解的提示
- */
-function readWorkbook(base64: string): XLSX.WorkBook {
-  try {
-    return XLSX.read(base64, { type: 'base64' });
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : '未知错误';
-    if (/Unsupported ZIP|Invalid HTML/i.test(msg)) {
-      throw new Error('文件不是有效的 Excel/CSV 文件，请确认选择的是 .xlsx / .xls / .csv 文件');
-    }
-    throw new Error(`文件解析失败：${msg}`);
-  }
-}
-
-/** 取工作簿的第一个工作表（兼容 SheetNames 为空但 Sheets 有内容的异常文件） */
-function firstSheetOf(workbook: XLSX.WorkBook): XLSX.WorkSheet | null {
-  const sheetNames = (workbook.SheetNames ?? []) as string[];
-  const firstKey = sheetNames[0] ?? Object.keys(workbook.Sheets ?? {})[0];
-  if (!firstKey) return null;
-  return workbook.Sheets[firstKey] ?? null;
-}
-
-/**
- * 分块解析工作表（大文件内存友好）：
- * - 表头取第 0 行
- * - 数据行按 2 万行/块读取，避免一次性生成全量二维数组
- * - 返回表头数组与数据行（{列索引: 值}）
- */
-function parseSheetChunked(
-  firstSheet: XLSX.WorkSheet,
-): { rawHeaders: string[]; dataRows: Record<string, unknown>[] } {
-  const ref = firstSheet['!ref'];
-  if (!ref) {
-    throw new Error('工作表缺少单元格范围信息（!ref），无法确定数据行数');
-  }
-  const range = XLSX.utils.decode_range(ref);
-  const totalRows = range.e.r + 1;
-  if (totalRows < 2) {
-    throw new Error('文件中没有数据行（至少需要表头 + 1 行数据）');
-  }
-  const maxCol = range.e.c;
-  const CHUNK = 20000;
-
-  // 表头行
-  const headerBlock = XLSX.utils.sheet_to_json<unknown[]>(firstSheet, {
-    header: 1,
-    defval: '',
-    raw: false,
-    range: { s: { r: 0, c: 0 }, e: { r: 0, c: maxCol } },
-  }) as unknown[][];
-  const rawHeaders = (headerBlock[0] ?? []).map((h) => toText(h));
-
-  const dataRows: Record<string, unknown>[] = [];
-  for (let r0 = 1; r0 < totalRows; r0 += CHUNK) {
-    const end = Math.min(r0 + CHUNK - 1, totalRows - 1);
-    const block = XLSX.utils.sheet_to_json<unknown[]>(firstSheet, {
-      header: 1,
-      defval: '',
-      raw: false,
-      range: { s: { r: r0, c: 0 }, e: { r: end, c: maxCol } },
-    }) as unknown[][];
-    for (const arr of block) {
-      const obj: Record<string, unknown> = {};
-      arr.forEach((v, i) => { obj[i] = v; });
-      dataRows.push(obj);
-    }
-  }
-  return { rawHeaders, dataRows };
-}
-
 /**
  * 解析文件内容（xlsx/xls/csv）
+ * 大文件（≥20 万行）走手写解析器（spreadsheet.ts），绕开 Hermes 对象属性上限。
  */
 export async function parseImportFile(
   uri: string,
@@ -250,25 +181,19 @@ export async function parseImportFile(
   }
 
   const base64 = await readFileBase64(uri, fileName);
-  const workbook = readWorkbook(base64);
-  const firstSheet = firstSheetOf(workbook);
-  if (!firstSheet) {
-    throw new Error('未能识别文件中的工作表：请确认文件为 Excel（.xlsx/.xls）或 CSV 格式，且包含至少一个工作表');
-  }
-
-  const { rawHeaders, dataRows } = parseSheetChunked(firstSheet);
+  const { rawHeaders, dataRows } = await readSpreadsheetRows(base64, fileName);
 
   const items = mapRows(dataRows, rawHeaders);
-  const recognizedFields = rawHeaders.map((h) => matchField(h)).filter(Boolean) as string[];
-  if (recognizedFields.length === 0) {
+  const hasCodeHeader = rawHeaders.some((h) => matchField(h) === 'code');
+  if (!hasCodeHeader) {
     const shown = rawHeaders.filter(Boolean).slice(0, 8).join('、');
     throw new Error(
-      `未能识别数据：表头与预期字段不匹配。当前表头：${shown || '（空）'}；支持字段：编码、名称、本体位置、操作机构位置、供电位置、气源位置、分级、备注（可含序号列）。请检查第 1 行表头（文件：${fileName}）`,
+      `未能识别数据：表头缺少必填的“编码”字段。当前表头：${shown || '（空）'}；编码列支持写法：编码 / 编号 / 设备编码 / code / id。其他字段（名称、位置、分级、备注）有则自动导入，缺少不影响，多余列将被忽略（文件：${fileName}）`,
     );
   }
   if (items.length === 0) {
     throw new Error(
-      `文件中没有可导入的数据行：已识别表头（${recognizedFields.join('、')}），但第 2 行起没有包含有效内容的记录。请检查数据是否为空或仅有表头（文件：${fileName}）`,
+      `文件中没有可导入的数据行：已识别编码字段，但第 2 行起没有包含有效内容的记录。请检查数据是否为空或仅有表头（文件：${fileName}）`,
     );
   }
   return {
@@ -401,25 +326,19 @@ export async function parseMprImportFile(
   }
 
   const base64 = await readFileBase64(uri, fileName);
-  const workbook = readWorkbook(base64);
-  const firstSheet = firstSheetOf(workbook);
-  if (!firstSheet) {
-    throw new Error('未能识别文件中的工作表：请确认文件为 Excel（.xlsx/.xls）或 CSV 格式，且包含至少一个工作表');
-  }
-
-  const { rawHeaders, dataRows } = parseSheetChunked(firstSheet);
+  const { rawHeaders, dataRows } = await readSpreadsheetRows(base64, fileName);
 
   const items = mapRowsMpr(dataRows, rawHeaders);
-  const recognizedFields = rawHeaders.map((h) => matchFieldMpr(h)).filter(Boolean) as string[];
-  if (recognizedFields.length === 0) {
+  const hasCodeHeader = rawHeaders.some((h) => matchFieldMpr(h) === 'code');
+  if (!hasCodeHeader) {
     const shown = rawHeaders.filter(Boolean).slice(0, 8).join('、');
     throw new Error(
-      `未能识别数据：表头与预期字段不匹配。当前表头：${shown || '（空）'}；支持字段：编码、名称、范围、定值、报警、备注（可含序号列）。请检查第 1 行表头（文件：${fileName}）`,
+      `未能识别数据：表头缺少必填的“编码”字段。当前表头：${shown || '（空）'}；编码列支持写法：编码 / 编号 / MPR编码 / code / id。其他字段（名称、范围、定值、报警、备注）有则自动导入，缺少不影响，多余列将被忽略（文件：${fileName}）`,
     );
   }
   if (items.length === 0) {
     throw new Error(
-      `文件中没有可导入的数据行：已识别表头（${recognizedFields.join('、')}），但第 2 行起没有包含有效内容的记录。请检查数据是否为空或仅有表头（文件：${fileName}）`,
+      `文件中没有可导入的数据行：已识别编码字段，但第 2 行起没有包含有效内容的记录。请检查数据是否为空或仅有表头（文件：${fileName}）`,
     );
   }
   return {

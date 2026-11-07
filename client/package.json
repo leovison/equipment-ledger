@@ -68,7 +68,8 @@
     "zod": "^4.2.1",
     "@gorhom/bottom-sheet": "^5.2.8",
     "tailwind-merge": "^3.4.0",
-    "tailwind-variants": "^3.2.2"
+    "tailwind-variants": "^3.2.2",
+    "jszip": "^3.10.1"
   },
   "devDependencies": {
     "@babel/core": "^7.25.2",

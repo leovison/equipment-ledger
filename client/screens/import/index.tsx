@@ -55,8 +55,8 @@ export default function ImportPage() {
             type: 'error',
             text1: '未能识别数据',
             text2: isMpr
-              ? '请确认表头包含：编码、名称、范围、定值、报警、备注等字段'
-              : '请确认表头包含：编码、名称、位置、分级、备注等字段',
+              ? '请确认表头包含必填的“编码”字段，且第 2 行起有数据内容'
+              : '请确认表头包含必填的“编码”字段，且第 2 行起有数据内容',
             position: 'bottom',
           });
         } else {
@@ -126,8 +126,8 @@ export default function ImportPage() {
           <Text className="text-foreground font-semibold mb-1">清单导入</Text>
           <Text className="text-muted text-sm leading-5">
             {isMpr
-              ? '支持 Excel（.xlsx / .xls）或 CSV 文件。表头请包含以下字段（名称可匹配同义写法）：序号、编码、名称、范围、定值、报警、备注。'
-              : '支持 Excel（.xlsx / .xls）或 CSV 文件。表头请包含以下字段（名称可匹配同义写法）：序号、编码、名称、本体位置、操作机构位置、供电位置、气源位置、分级、备注。'}
+              ? '支持 Excel（.xlsx / .xls）或 CSV 文件。表头只需包含“编码”列（必填），其他字段（名称、范围、定值、报警、备注）有则导入，缺少不影响，多余列自动忽略。'
+              : '支持 Excel（.xlsx / .xls）或 CSV 文件。表头只需包含“编码”列（必填），其他字段（名称、位置、分级、备注）有则导入，缺少不影响，多余列自动忽略。'}
           </Text>
           <Text className="text-muted text-xs leading-5 mt-2">
             相同编码的记录会更新为清单内容；新编码自动新增。
