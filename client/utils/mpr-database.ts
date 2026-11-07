@@ -256,31 +256,137 @@ export async function deleteMpr(id: number): Promise<void> {
  * - 相同编码已存在时更新，不存在时新增
  * - 返回导入结果统计
  */
+export interface ImportProgress {
+  processed: number;
+  total: number;
+}
+
+/**
+ * 批量导入 MPR 清单（高性能版）：
+ * - 事务分块提交（默认 2000 条/事务），避免逐条自动提交
+ * - 预载已有编码集合到内存，替代逐条 SELECT 去重
+ * - 序号基于 MAX(seq) 本地递增，替代逐条 MAX 查询
+ * - onProgress 回调每块触发，供界面展示进度
+ * 编码为空时自动生成唯一编码；编码已存在则更新该记录（空字段保留原值）。
+ */
 export async function importMprBatch(
   items: MprInput[],
+  onProgress?: (progress: ImportProgress) => void,
 ): Promise<{ added: number; updated: number; skipped: number }> {
+  const database = getMprDb();
   let added = 0;
   let updated = 0;
   let skipped = 0;
 
-  for (const item of items) {
-    if (!item.code?.trim() && !item.name?.trim()) {
-      skipped += 1;
-      continue;
+  // 预载已有编码集合
+  const existingCodes = new Set<string>();
+  const codeRows = await database.getAllAsync<{ code: string }>('SELECT code FROM mpr');
+  for (const r of codeRows) {
+    if (r.code?.trim()) existingCodes.add(r.code.trim());
+  }
+
+  // 预校验：清单内重复编码（且库中不存在，会触发新增冲突）给出详细报文
+  const seen = new Map<string, number[]>();
+  items.forEach((it, idx) => {
+    const c = it.code?.trim() ?? '';
+    if (c && !existingCodes.has(c)) {
+      const list = seen.get(c) ?? [];
+      list.push(idx + 2); // Excel 数据行号（第 1 行为表头）
+      seen.set(c, list);
     }
-    const existing = item.code?.trim() ? await getMprByCode(item.code) : null;
-    if (existing) {
-      await updateMpr(existing.id, {
-        name: item.name || existing.name,
-        range: item.range || existing.range,
-        set_value: item.set_value || existing.set_value,
-        alarm: item.alarm || existing.alarm,
-        remark: item.remark || existing.remark,
+  });
+  const dups = [...seen.entries()].filter(([, lines]) => lines.length > 1);
+  if (dups.length > 0) {
+    const sample = dups
+      .slice(0, 10)
+      .map(([c, lines]) => `编码 ${c}（Excel 第 ${lines.join('、')} 行）`)
+      .join('；');
+    const tail = dups.length > 10 ? ` 等 ${dups.length} 组` : '';
+    throw new Error(
+      `清单内存在重复编码，导入已中止：${sample}${tail}。编码为唯一识别码，请先在 Excel 中去除重复行后再导入`,
+    );
+  }
+
+  // 当前最大序号
+  const maxRow = await database.getFirstAsync<{ m: number }>(
+    'SELECT COALESCE(MAX(seq), 0) AS m FROM mpr',
+  );
+  let nextSeq = Number(maxRow?.m ?? 0);
+
+  const now = new Date().toISOString();
+  const CHUNK = 2000;
+  const total = items.length;
+  let processed = 0;
+
+  for (let start = 0; start < total; start += CHUNK) {
+    const slice = items.slice(start, start + CHUNK);
+    const chunkStartLine = start + 2;
+    const chunkEndLine = Math.min(start + CHUNK, total) + 1;
+    try {
+      await database.withTransactionAsync(async () => {
+      for (const item of slice) {
+        processed += 1;
+        if (!item.code?.trim() && !item.name?.trim()) {
+          skipped += 1;
+          continue;
+        }
+        let code = item.code?.trim() ?? '';
+        if (!code) {
+          do {
+            code = `MPR-${Date.now()}${Math.floor(Math.random() * 1000)}`;
+          } while (existingCodes.has(code));
+        }
+        if (existingCodes.has(code)) {
+          // 更新：空字段保留原值，仅覆盖非空字段
+          await database.runAsync(
+            `UPDATE mpr SET
+               name = CASE WHEN TRIM(?) = '' THEN name ELSE ? END,
+               range = CASE WHEN TRIM(?) = '' THEN range ELSE ? END,
+               set_value = CASE WHEN TRIM(?) = '' THEN set_value ELSE ? END,
+               alarm = CASE WHEN TRIM(?) = '' THEN alarm ELSE ? END,
+               remark = CASE WHEN TRIM(?) = '' THEN remark ELSE ? END,
+               updated_at = ?
+             WHERE code = ?`,
+            item.name?.trim() ?? '', item.name?.trim() ?? '',
+            item.range?.trim() ?? '', item.range?.trim() ?? '',
+            item.set_value?.trim() ?? '', item.set_value?.trim() ?? '',
+            item.alarm?.trim() ?? '', item.alarm?.trim() ?? '',
+            item.remark?.trim() ?? '', item.remark?.trim() ?? '',
+            now,
+            code,
+          );
+          updated += 1;
+        } else {
+          nextSeq += 1;
+          await database.runAsync(
+            `INSERT INTO mpr (seq, code, name, range, set_value, alarm, remark, images, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            nextSeq,
+            code,
+            item.name?.trim() ?? '',
+            item.range?.trim() ?? '',
+            item.set_value?.trim() ?? '',
+            item.alarm?.trim() ?? '',
+            item.remark?.trim() ?? '',
+            JSON.stringify(item.images ?? []),
+            now,
+            now,
+          );
+          existingCodes.add(code);
+          added += 1;
+        }
+      }
       });
-      updated += 1;
-    } else {
-      await createMpr(item);
-      added += 1;
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : String(e);
+      throw new Error(
+        `导入中断：Excel 第 ${chunkStartLine}-${chunkEndLine} 行的批次写入失败，该批次已回滚（不会写入部分数据）。原因：${reason}。请检查该区间数据的编码重复、字段长度或格式后重试（本次已处理 ${processed} 条）`,
+      );
+    }
+    onProgress?.({ processed, total });
+    // 让出事件循环，刷新进度 UI
+    if (start + CHUNK < total) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
     }
   }
 

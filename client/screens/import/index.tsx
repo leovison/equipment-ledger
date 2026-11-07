@@ -25,6 +25,7 @@ export default function ImportPage() {
   const [picking, setPicking] = useState(false);
   const [importing, setImporting] = useState(false);
   const [parsed, setParsed] = useState<ParsedImportResult | ParsedMprImportResult | null>(null);
+  const [progress, setProgress] = useState<{ processed: number; total: number } | null>(null);
 
   const pickFile = useCallback(async () => {
     setPicking(true);
@@ -88,16 +89,19 @@ export default function ImportPage() {
   const doImport = useCallback(async () => {
     if (!parsed || parsed.items.length === 0) return;
     setImporting(true);
+    setProgress({ processed: 0, total: parsed.items.length });
     try {
+      const onProgress = (p: { processed: number; total: number }) => setProgress(p);
       const result = isMpr
-        ? await importMprBatch(parsed.items)
-        : await importEquipmentBatch(parsed.items);
+        ? await importMprBatch(parsed.items, onProgress)
+        : await importEquipmentBatch(parsed.items, onProgress);
       Toast.show({
         type: 'success',
         text1: `导入完成：新增 ${result.added}，更新 ${result.updated}，跳过 ${result.skipped}`,
         position: 'bottom',
       });
       setParsed(null);
+      setProgress(null);
       router.back();
     } catch (e) {
       Toast.show({
@@ -196,7 +200,13 @@ export default function ImportPage() {
           </Button>
           <Button size="md" className="flex-1" onPress={doImport} isDisabled={importing || parsed.items.length === 0}>
             {importing ? <ActivityIndicator color="#FFFFFF" size="small" /> : null}
-            <Button.Label>{importing ? '导入中…' : `导入 ${parsed.items.length} 条`}</Button.Label>
+            <Button.Label>
+              {importing
+                ? (progress && progress.total > 0
+                    ? `导入中 ${Math.round((progress.processed / progress.total) * 100)}%（${progress.processed}/${progress.total}）`
+                    : '导入中…')
+                : `导入 ${parsed.items.length} 条`}
+            </Button.Label>
           </Button>
         </View>
       ) : null}

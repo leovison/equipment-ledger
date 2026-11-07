@@ -190,6 +190,54 @@ function firstSheetOf(workbook: XLSX.WorkBook): XLSX.WorkSheet | null {
 }
 
 /**
+ * 分块解析工作表（大文件内存友好）：
+ * - 表头取第 0 行
+ * - 数据行按 2 万行/块读取，避免一次性生成全量二维数组
+ * - 返回表头数组与数据行（{列索引: 值}）
+ */
+function parseSheetChunked(
+  firstSheet: XLSX.WorkSheet,
+): { rawHeaders: string[]; dataRows: Record<string, unknown>[] } {
+  const ref = firstSheet['!ref'];
+  if (!ref) {
+    throw new Error('工作表缺少单元格范围信息（!ref），无法确定数据行数');
+  }
+  const range = XLSX.utils.decode_range(ref);
+  const totalRows = range.e.r + 1;
+  if (totalRows < 2) {
+    throw new Error('文件中没有数据行（至少需要表头 + 1 行数据）');
+  }
+  const maxCol = range.e.c;
+  const CHUNK = 20000;
+
+  // 表头行
+  const headerBlock = XLSX.utils.sheet_to_json<unknown[]>(firstSheet, {
+    header: 1,
+    defval: '',
+    raw: false,
+    range: { s: { r: 0, c: 0 }, e: { r: 0, c: maxCol } },
+  }) as unknown[][];
+  const rawHeaders = (headerBlock[0] ?? []).map((h) => toText(h));
+
+  const dataRows: Record<string, unknown>[] = [];
+  for (let r0 = 1; r0 < totalRows; r0 += CHUNK) {
+    const end = Math.min(r0 + CHUNK - 1, totalRows - 1);
+    const block = XLSX.utils.sheet_to_json<unknown[]>(firstSheet, {
+      header: 1,
+      defval: '',
+      raw: false,
+      range: { s: { r: r0, c: 0 }, e: { r: end, c: maxCol } },
+    }) as unknown[][];
+    for (const arr of block) {
+      const obj: Record<string, unknown> = {};
+      arr.forEach((v, i) => { obj[i] = v; });
+      dataRows.push(obj);
+    }
+  }
+  return { rawHeaders, dataRows };
+}
+
+/**
  * 解析文件内容（xlsx/xls/csv）
  */
 export async function parseImportFile(
@@ -208,25 +256,21 @@ export async function parseImportFile(
     throw new Error('未能识别文件中的工作表：请确认文件为 Excel（.xlsx/.xls）或 CSV 格式，且包含至少一个工作表');
   }
 
-  const matrix = XLSX.utils.sheet_to_json<unknown[]>(firstSheet, {
-    header: 1,
-    defval: '',
-    raw: false,
-  }) as unknown[][];
-
-  if (matrix.length < 2) {
-    throw new Error('文件中没有数据行（至少需要表头 + 1 行数据）');
-  }
-
-  const rawHeaders = matrix[0].map((h) => toText(h));
-  const dataRows = matrix.slice(1).map((r) => {
-    const arr = r;
-    const obj: Record<string, unknown> = {};
-    arr.forEach((v, i) => { obj[i] = v; });
-    return obj;
-  });
+  const { rawHeaders, dataRows } = parseSheetChunked(firstSheet);
 
   const items = mapRows(dataRows, rawHeaders);
+  const recognizedFields = rawHeaders.map((h) => matchField(h)).filter(Boolean) as string[];
+  if (recognizedFields.length === 0) {
+    const shown = rawHeaders.filter(Boolean).slice(0, 8).join('、');
+    throw new Error(
+      `未能识别数据：表头与预期字段不匹配。当前表头：${shown || '（空）'}；支持字段：编码、名称、本体位置、操作机构位置、供电位置、气源位置、分级、备注（可含序号列）。请检查第 1 行表头（文件：${fileName}）`,
+    );
+  }
+  if (items.length === 0) {
+    throw new Error(
+      `文件中没有可导入的数据行：已识别表头（${recognizedFields.join('、')}），但第 2 行起没有包含有效内容的记录。请检查数据是否为空或仅有表头（文件：${fileName}）`,
+    );
+  }
   return {
     items,
     headers: rawHeaders.filter(Boolean),
@@ -363,25 +407,21 @@ export async function parseMprImportFile(
     throw new Error('未能识别文件中的工作表：请确认文件为 Excel（.xlsx/.xls）或 CSV 格式，且包含至少一个工作表');
   }
 
-  const matrix = XLSX.utils.sheet_to_json<unknown[]>(firstSheet, {
-    header: 1,
-    defval: '',
-    raw: false,
-  }) as unknown[][];
-
-  if (matrix.length < 2) {
-    throw new Error('文件中没有数据行（至少需要表头 + 1 行数据）');
-  }
-
-  const rawHeaders = matrix[0].map((h) => toText(h));
-  const dataRows = matrix.slice(1).map((r) => {
-    const arr = r;
-    const obj: Record<string, unknown> = {};
-    arr.forEach((v, i) => { obj[i] = v; });
-    return obj;
-  });
+  const { rawHeaders, dataRows } = parseSheetChunked(firstSheet);
 
   const items = mapRowsMpr(dataRows, rawHeaders);
+  const recognizedFields = rawHeaders.map((h) => matchFieldMpr(h)).filter(Boolean) as string[];
+  if (recognizedFields.length === 0) {
+    const shown = rawHeaders.filter(Boolean).slice(0, 8).join('、');
+    throw new Error(
+      `未能识别数据：表头与预期字段不匹配。当前表头：${shown || '（空）'}；支持字段：编码、名称、范围、定值、报警、备注（可含序号列）。请检查第 1 行表头（文件：${fileName}）`,
+    );
+  }
+  if (items.length === 0) {
+    throw new Error(
+      `文件中没有可导入的数据行：已识别表头（${recognizedFields.join('、')}），但第 2 行起没有包含有效内容的记录。请检查数据是否为空或仅有表头（文件：${fileName}）`,
+    );
+  }
   return {
     items,
     headers: rawHeaders.filter(Boolean),

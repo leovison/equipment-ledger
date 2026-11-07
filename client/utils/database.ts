@@ -270,33 +270,143 @@ export async function deleteEquipment(id: number): Promise<void> {
  * - 相同编码已存在时更新，不存在时新增
  * - 返回导入结果统计
  */
+export interface ImportProgress {
+  processed: number;
+  total: number;
+}
+
+/**
+ * 批量导入设备清单（高性能版）：
+ * - 事务分块提交（默认 2000 条/事务），避免逐条自动提交
+ * - 预载已有编码集合到内存，替代逐条 SELECT 去重
+ * - 序号基于 MAX(seq) 本地递增，替代逐条 MAX 查询
+ * - onProgress 回调每块触发，供界面展示进度
+ * 编码为空时自动生成唯一编码；编码已存在则更新该记录（空字段保留原值）。
+ */
 export async function importEquipmentBatch(
   items: EquipmentInput[],
+  onProgress?: (progress: ImportProgress) => void,
 ): Promise<{ added: number; updated: number; skipped: number }> {
+  const database = getDb();
   let added = 0;
   let updated = 0;
   let skipped = 0;
 
-  for (const item of items) {
-    if (!item.code?.trim() && !item.name?.trim()) {
-      skipped += 1;
-      continue;
+  // 预载已有编码集合
+  const existingCodes = new Set<string>();
+  const codeRows = await database.getAllAsync<{ code: string }>('SELECT code FROM equipment');
+  for (const r of codeRows) {
+    if (r.code?.trim()) existingCodes.add(r.code.trim());
+  }
+
+  // 预校验：清单内重复编码（且库中不存在，会触发新增冲突）给出详细报文
+  const seen = new Map<string, number[]>();
+  items.forEach((it, idx) => {
+    const c = it.code?.trim() ?? '';
+    if (c && !existingCodes.has(c)) {
+      const list = seen.get(c) ?? [];
+      list.push(idx + 2); // Excel 数据行号（第 1 行为表头）
+      seen.set(c, list);
     }
-    const existing = item.code?.trim() ? await getEquipmentByCode(item.code) : null;
-    if (existing) {
-      await updateEquipment(existing.id, {
-        name: item.name || existing.name,
-        body_location: item.body_location || existing.body_location,
-        operator_location: item.operator_location || existing.operator_location,
-        power_location: item.power_location || existing.power_location,
-        gas_location: item.gas_location || existing.gas_location,
-        level: item.level || existing.level,
-        remark: item.remark || existing.remark,
+  });
+  const dups = [...seen.entries()].filter(([, lines]) => lines.length > 1);
+  if (dups.length > 0) {
+    const sample = dups
+      .slice(0, 10)
+      .map(([c, lines]) => `编码 ${c}（Excel 第 ${lines.join('、')} 行）`)
+      .join('；');
+    const tail = dups.length > 10 ? ` 等 ${dups.length} 组` : '';
+    throw new Error(
+      `清单内存在重复编码，导入已中止：${sample}${tail}。编码为唯一识别码，请先在 Excel 中去除重复行后再导入`,
+    );
+  }
+
+  // 当前最大序号
+  const maxRow = await database.getFirstAsync<{ m: number }>(
+    'SELECT COALESCE(MAX(seq), 0) AS m FROM equipment',
+  );
+  let nextSeq = Number(maxRow?.m ?? 0);
+
+  const now = new Date().toISOString();
+  const CHUNK = 2000;
+  const total = items.length;
+  let processed = 0;
+
+  for (let start = 0; start < total; start += CHUNK) {
+    const slice = items.slice(start, start + CHUNK);
+    const chunkStartLine = start + 2;
+    const chunkEndLine = Math.min(start + CHUNK, total) + 1;
+    try {
+      await database.withTransactionAsync(async () => {
+      for (const item of slice) {
+        processed += 1;
+        if (!item.code?.trim() && !item.name?.trim()) {
+          skipped += 1;
+          continue;
+        }
+        let code = item.code?.trim() ?? '';
+        if (!code) {
+          do {
+            code = `EQ-${Date.now()}${Math.floor(Math.random() * 1000)}`;
+          } while (existingCodes.has(code));
+        }
+        if (existingCodes.has(code)) {
+          // 更新：空字段保留原值，仅覆盖非空字段
+          await database.runAsync(
+            `UPDATE equipment SET
+               name = CASE WHEN TRIM(?) = '' THEN name ELSE ? END,
+               body_location = CASE WHEN TRIM(?) = '' THEN body_location ELSE ? END,
+               operator_location = CASE WHEN TRIM(?) = '' THEN operator_location ELSE ? END,
+               power_location = CASE WHEN TRIM(?) = '' THEN power_location ELSE ? END,
+               gas_location = CASE WHEN TRIM(?) = '' THEN gas_location ELSE ? END,
+               level = CASE WHEN TRIM(?) = '' THEN level ELSE ? END,
+               remark = CASE WHEN TRIM(?) = '' THEN remark ELSE ? END,
+               updated_at = ?
+             WHERE code = ?`,
+            item.name?.trim() ?? '', item.name?.trim() ?? '',
+            item.body_location?.trim() ?? '', item.body_location?.trim() ?? '',
+            item.operator_location?.trim() ?? '', item.operator_location?.trim() ?? '',
+            item.power_location?.trim() ?? '', item.power_location?.trim() ?? '',
+            item.gas_location?.trim() ?? '', item.gas_location?.trim() ?? '',
+            item.level?.trim() ?? '', item.level?.trim() ?? '',
+            item.remark?.trim() ?? '', item.remark?.trim() ?? '',
+            now,
+            code,
+          );
+          updated += 1;
+        } else {
+          nextSeq += 1;
+          await database.runAsync(
+            `INSERT INTO equipment (seq, code, name, body_location, operator_location, power_location, gas_location, level, remark, images, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            nextSeq,
+            code,
+            item.name?.trim() ?? '',
+            item.body_location?.trim() ?? '',
+            item.operator_location?.trim() ?? '',
+            item.power_location?.trim() ?? '',
+            item.gas_location?.trim() ?? '',
+            item.level?.trim() ?? '',
+            item.remark?.trim() ?? '',
+            JSON.stringify(item.images ?? []),
+            now,
+            now,
+          );
+          existingCodes.add(code);
+          added += 1;
+        }
+      }
       });
-      updated += 1;
-    } else {
-      await createEquipment(item);
-      added += 1;
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : String(e);
+      throw new Error(
+        `导入中断：Excel 第 ${chunkStartLine}-${chunkEndLine} 行的批次写入失败，该批次已回滚（不会写入部分数据）。原因：${reason}。请检查该区间数据的编码重复、字段长度或格式后重试（本次已处理 ${processed} 条）`,
+      );
+    }
+    onProgress?.({ processed, total });
+    // 让出事件循环，刷新进度 UI
+    if (start + CHUNK < total) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
     }
   }
 
