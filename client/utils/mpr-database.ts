@@ -314,27 +314,9 @@ export async function importMprBatch(
     if (r.code?.trim()) existingCodes.add(r.code.trim());
   }
 
-  // 预校验：清单内重复编码（且库中不存在，会触发新增冲突）给出详细报文
-  const seen = new Map<string, number[]>();
-  items.forEach((it, idx) => {
-    const c = it.code?.trim() ?? '';
-    if (c && !existingCodes.has(c)) {
-      const list = seen.get(c) ?? [];
-      list.push(idx + 2); // Excel 数据行号（第 1 行为表头）
-      seen.set(c, list);
-    }
-  });
-  const dups = [...seen.entries()].filter(([, lines]) => lines.length > 1);
-  if (dups.length > 0) {
-    const sample = dups
-      .slice(0, 10)
-      .map(([c, lines]) => `编码 ${c}（Excel 第 ${lines.join('、')} 行）`)
-      .join('；');
-    const tail = dups.length > 10 ? ` 等 ${dups.length} 组` : '';
-    throw new Error(
-      `清单内存在重复编码，导入已中止：${sample}${tail}。编码为唯一识别码，请先在 Excel 中去除重复行后再导入`,
-    );
-  }
+  // 批次内已处理的新编码（防御性去重）：同一批 items 里重复的新编码只保留第一条，
+  // 后续重复行跳过（避免 UNIQUE 索引冲突导致整批回滚）。重复数据的选择由导入页面 UI 完成。
+  const batchSeen = new Set<string>();
 
   // 当前最大序号
   const maxRow = await database.getFirstAsync<{ m: number }>(
@@ -386,6 +368,12 @@ export async function importMprBatch(
           );
           updated += 1;
         } else {
+          // 本批内重复的新编码：跳过后续行（首条已由页面 UI 选择保留）
+          if (batchSeen.has(code)) {
+            skipped += 1;
+            continue;
+          }
+          batchSeen.add(code);
           nextSeq += 1;
           await database.runAsync(
             `INSERT INTO mpr (seq, code, name, range, set_value, alarm, remark, images, videos, created_at, updated_at)

@@ -75,9 +75,9 @@ function extractTexts(inner: string): string {
 /**
  * 手写 CSV 解析（支持引号包裹、"" 转义、\r\n 换行）
  * 直接返回行数组，不构造大对象。
- * onProgress 可选：大文件解析时按行数回报进度。
+ * onProgress 可选：大文件解析时按行数回报进度，并定期让出事件循环避免 UI 冻结。
  */
-export function parseCsvRows(text: string, onProgress?: (p: ParseProgress) => void): string[][] {
+export async function parseCsvRows(text: string, onProgress?: (p: ParseProgress) => void): Promise<string[][]> {
   // 预估总行数（统计换行符），用于进度显示
   let total = 1;
   for (let i = 0; i < text.length; i++) {
@@ -115,6 +115,8 @@ export function parseCsvRows(text: string, onProgress?: (p: ParseProgress) => vo
       parsedCount += 1;
       if (onProgress && parsedCount % 5000 === 0) {
         onProgress({ parsed: parsedCount, total });
+        // 让出事件循环：大文件时不阻塞 UI 渲染与交互
+        await new Promise((resolve) => setTimeout(resolve, 0));
       }
     } else {
       field += ch;
@@ -129,8 +131,65 @@ export function parseCsvRows(text: string, onProgress?: (p: ParseProgress) => vo
 }
 
 /**
+ * 解析一行 XML 内的所有单元格（<c ...>...</c> 或自闭合 <c .../>）。
+ * 用 indexOf 线性定位，避免正则惰性匹配引起的回溯与性能退化。
+ * 结果按列索引写入 rowArr（缺列补空由调用方统一处理）。
+ */
+function parseRowCells(rowXml: string, sst: string[], rowArr: unknown[]): void {
+  let pos = 0;
+  while (pos < rowXml.length) {
+    const cStart = rowXml.indexOf('<c', pos); // 单元格标签起点（<c 或 <c r="A1" …）
+    if (cStart === -1) break;
+    const tagEnd = rowXml.indexOf('>', cStart); // 标签属性结束
+    if (tagEnd === -1) break;
+    const head = rowXml.slice(cStart + 2, tagEnd); // 属性文本（<c 之后到 > 之前）
+    const rMatch = /\br="([A-Z]+)\d+"/.exec(head); // 列字母（r="A1" → A）
+    const isSelfClose = rowXml.charCodeAt(tagEnd - 1) === 47; // 标签以 "/>" 结尾
+    let block: string;
+    if (isSelfClose) {
+      block = rowXml.slice(cStart, tagEnd + 1); // <c .../>
+      pos = tagEnd + 1;
+    } else {
+      const cEnd = rowXml.indexOf('</c>', tagEnd + 1); // 单元格内容结束
+      if (cEnd === -1) break;
+      block = rowXml.slice(cStart, cEnd + 4); // <c ...>...</c>
+      pos = cEnd + 4;
+    }
+    if (!rMatch) continue; // 无列引用（如 <c r="A1"/> 以外的异常节点）跳过
+    const colIdx = colLettersToIndex(rMatch[1]);
+    const t = (/\bt="([^"]+)"/.exec(head)?.[1] ?? '') as string; // 单元格类型
+    let value: unknown = '';
+    if (t === 's') {
+      // 共享字符串：<v> 里的数字是 sharedStrings 表索引
+      const vMatch = /<v>([\s\S]*?)<\/v>/.exec(block);
+      if (vMatch) value = sst[Number(vMatch[1])] ?? '';
+    } else if (t === 'inlineStr') {
+      // 内联字符串：<is><t>…</t></is>
+      const isMatch = /<is>([\s\S]*?)<\/is>/.exec(block);
+      if (isMatch) value = extractTexts(isMatch[1]);
+    } else if (t === 'b') {
+      // 布尔
+      const vMatch = /<v>([\s\S]*?)<\/v>/.exec(block);
+      value = vMatch ? vMatch[1] === '1' : '';
+    } else {
+      // 数字/普通文本：直接取 <v> 并反转义
+      const vMatch = /<v>([\s\S]*?)<\/v>/.exec(block);
+      if (vMatch) value = unescapeXml(vMatch[1]);
+    }
+    if (value !== '' || block.includes('>')) {
+      rowArr[colIdx] = value;
+    }
+  }
+}
+
+/**
  * 手写 xlsx 解析：JSZip 解压 + 解析第一个工作表的 XML
  * 直接产出行数组，彻底绕开 Hermes 对象属性上限。
+ *
+ * 性能设计（解决大 .xlsx 卡死无响应）：
+ * 1. 行/单元格均用 indexOf 线性定位，不用 [\s\S]*? 惰性正则整段匹配（避免回溯）；
+ * 2. 每 2000 行让出一次事件循环（setTimeout 0），大文件解析时 UI 进度条持续刷新、界面不冻结；
+ * 3. 行数组保存数据，单元格值直接按列索引写入，不构造大对象。
  */
 export async function parseXlsxRows(
   base64: string,
@@ -176,59 +235,55 @@ export async function parseXlsxRows(
     let sm: RegExpExecArray | null;
     while ((sm = siRegex.exec(sstXml)) !== null) {
       sst.push(extractTexts(sm[1]));
+      if (sst.length % 50000 === 0) {
+        // 共享字符串很多时同样让出事件循环
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
     }
   }
 
-  // 逐行解析 sheet XML
+  // 预估总行数（轻量统计 <row 标签数量），用于进度显示
   const rows: unknown[][] = [];
-  // 预估总行数（统计 <row 标签数量），用于进度显示
   let totalRows = 0;
   {
     const countRegex = /<row\b/g;
     while (countRegex.exec(sheetXml) !== null) totalRows += 1;
   }
-  const rowRegex = /<row\b[^>]*>([\s\S]*?)<\/row>/g;
-  let rm: RegExpExecArray | null;
+
+  // 主循环：indexOf 线性定位每一行，无正则回溯风险
   let parsedCount = 0;
-  const cellRegex = /<c\b[^>]*?(?:\/>|>[\s\S]*?<\/c>)/g;
-  while ((rm = rowRegex.exec(sheetXml)) !== null) {
-    parsedCount += 1;
-    if (onProgress && parsedCount % 5000 === 0) {
-      onProgress({ parsed: parsedCount, total: totalRows });
+  let searchPos = 0;
+  while (searchPos < sheetXml.length) {
+    const open = sheetXml.indexOf('<row', searchPos); // 行标签起点
+    if (open === -1) break;
+    const tagEnd = sheetXml.indexOf('>', open); // 行标签属性结束
+    if (tagEnd === -1) break;
+    let rowBodyStart: number;
+    let rowEnd: number;
+    if (sheetXml.charCodeAt(tagEnd - 1) === 47) {
+      // 自闭合行 <row .../>（空行）：无内容
+      rowBodyStart = tagEnd;
+      rowEnd = tagEnd;
+    } else {
+      rowBodyStart = tagEnd + 1;
+      rowEnd = sheetXml.indexOf('</row>', rowBodyStart); // 行内容结束
+      if (rowEnd === -1) break;
     }
-    const rowXml = rm[1];
+    const rowXml = rowBodyStart < rowEnd ? sheetXml.slice(rowBodyStart, rowEnd) : '';
     const rowArr: unknown[] = [];
-    let cm: RegExpExecArray | null;
-    while ((cm = cellRegex.exec(rowXml)) !== null) {
-      const block = cm[0];
-      const head = /^<c\b([^>]*)/.exec(block)?.[1] ?? '';
-      const rMatch = /\br="([A-Z]+)\d+"/.exec(head);
-      if (!rMatch) continue;
-      const colIdx = colLettersToIndex(rMatch[1]);
-      const t = (/\bt="([^"]+)"/.exec(head)?.[1] ?? '') as string;
-      let value: unknown = '';
-      if (t === 's') {
-        const vMatch = /<v>([\s\S]*?)<\/v>/.exec(block);
-        if (vMatch) value = sst[Number(vMatch[1])] ?? '';
-      } else if (t === 'inlineStr') {
-        const isMatch = /<is>([\s\S]*?)<\/is>/.exec(block);
-        if (isMatch) value = extractTexts(isMatch[1]);
-      } else if (t === 'b') {
-        const vMatch = /<v>([\s\S]*?)<\/v>/.exec(block);
-        value = vMatch ? vMatch[1] === '1' : '';
-      } else {
-        const vMatch = /<v>([\s\S]*?)<\/v>/.exec(block);
-        if (vMatch) value = unescapeXml(vMatch[1]);
-      }
-      if (value !== '' || block.includes('>')) {
-        rowArr[colIdx] = value;
-      }
-    }
+    parseRowCells(rowXml, sst, rowArr); // 解析行内单元格
     // 补全空列
     for (let i = 0; i < rowArr.length; i++) {
       if (rowArr[i] === undefined) rowArr[i] = '';
     }
     rows.push(rowArr);
+    parsedCount += 1;
+    if (parsedCount % 2000 === 0) {
+      onProgress?.({ parsed: parsedCount, total: totalRows }); // 进度回调
+      // 让出事件循环：大文件时不阻塞 UI 渲染与交互
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    searchPos = rowEnd === tagEnd ? tagEnd + 1 : rowEnd + '</row>'.length; // 跳到下一行
   }
 
   if (rows.length === 0) {
@@ -307,7 +362,7 @@ export async function readSpreadsheetRows(
   } else {
     // CSV / TXT / 文本内容
     const text = base64Decode(base64);
-    rows = parseCsvRows(text, onProgress);
+    rows = await parseCsvRows(text, onProgress);
     if (rows.length === 0) {
       throw new Error(`文件中没有可读取的数据行（文件：${fileName}）`);
     }

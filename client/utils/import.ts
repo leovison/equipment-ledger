@@ -208,6 +208,74 @@ export async function parseImportFile(
 export { mapRows, matchField };
 
 /**
+ * ============ 清单内重复编码处理 ============
+ * 需求：导入清单中出现重复编码时，不中断导入，而是把重复数据对比列表展示给用户，
+ * 由用户选择保留哪一条，其余丢弃后继续导入。
+ */
+
+/** 一组重复编码：code 为重复的编码，rows 为该组全部候选行（按清单出现顺序） */
+export interface DuplicateGroup<T> {
+  code: string;
+  rows: {
+    /** 该行在原始 items 数组中的下标（Excel 数据行号 = index + 2，第 1 行为表头） */
+    index: number;
+    /** 该行完整数据（用于对比展示与保留） */
+    item: T;
+  }[];
+}
+
+/**
+ * 找出清单内编码重复的分组（只统计清单内部重复，忽略空编码；与库中是否已存在无关）
+ */
+export function findDuplicateGroups<T extends { code?: string }>(items: T[]): DuplicateGroup<T>[] {
+  const map = new Map<string, number[]>();
+  items.forEach((it, idx) => {
+    const c = (it.code ?? '').trim();
+    if (!c) return;
+    const list = map.get(c) ?? [];
+    list.push(idx);
+    map.set(c, list);
+  });
+  const groups: DuplicateGroup<T>[] = [];
+  for (const [code, indexes] of map) {
+    if (indexes.length > 1) {
+      groups.push({
+        code,
+        rows: indexes.map((index) => ({ index, item: items[index] })),
+      });
+    }
+  }
+  // 按首次出现顺序排序，界面展示稳定
+  groups.sort((a, b) => a.rows[0].index - b.rows[0].index);
+  return groups;
+}
+
+/**
+ * 按用户选择生成去重后的清单：
+ * @param items 原始清单（可能含重复编码）
+ * @param kept  重复编码 → 保留行的下标（findDuplicateGroups 的 rows[].index）。未出现在 kept 中的编码视为无重复，原样保留。
+ */
+export function dedupeByChoice<T extends { code?: string }>(items: T[], kept: Map<string, number>): T[] {
+  const out: T[] = [];
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    const c = (it.code ?? '').trim();
+    if (!c) {
+      out.push(it); // 空编码不参与去重
+      continue;
+    }
+    const keepIdx = kept.get(c);
+    if (keepIdx === undefined) {
+      out.push(it); // 非重复编码：原样保留
+    } else if (keepIdx === i) {
+      out.push(it); // 该编码的保留行：只保留这一条
+    }
+    // 重复编码中未被选中的行：丢弃
+  }
+  return out;
+}
+
+/**
  * ============ MPR 台账导入 ============
  * 支持的中文表头别名：
  * - 序号：序号 / 序列号 / seq
