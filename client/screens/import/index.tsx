@@ -9,11 +9,17 @@ import { Screen } from '@/components/Screen';
 import { NuclearHeader } from '@/components/NuclearHeader';
 import { Button, Chip } from '@/heroui';
 import { parseImportFile, ParsedImportResult, parseMprImportFile, ParsedMprImportResult } from '@/utils/import';
+import { ParseProgress } from '@/utils/spreadsheet';
 import { importEquipmentBatch } from '@/utils/database';
 import { importMprBatch } from '@/utils/mpr-database';
 import { useSafeRouter, useSafeSearchParams } from '@/hooks/useSafeRouter';
 
 type RecordType = 'equipment' | 'mpr';
+
+/** 进度：解析阶段（识别数据量）或导入阶段（写入数据库） */
+type ImportPhaseProgress =
+  | { phase: 'parsing'; parsed: number; total: number }
+  | { phase: 'importing'; processed: number; total: number };
 
 export default function ImportPage() {
   const router = useSafeRouter();
@@ -25,10 +31,11 @@ export default function ImportPage() {
   const [picking, setPicking] = useState(false);
   const [importing, setImporting] = useState(false);
   const [parsed, setParsed] = useState<ParsedImportResult | ParsedMprImportResult | null>(null);
-  const [progress, setProgress] = useState<{ processed: number; total: number } | null>(null);
+  const [progress, setProgress] = useState<ImportPhaseProgress | null>(null);
 
   const pickFile = useCallback(async () => {
     setPicking(true);
+    setProgress(null);
     try {
       const result = await DocumentPicker.getDocumentAsync({
         type: [
@@ -45,11 +52,15 @@ export default function ImportPage() {
       });
       if (result.canceled || result.assets.length === 0) return;
       const asset = result.assets[0];
+      const onParseProgress = (p: ParseProgress) => {
+        setProgress({ phase: 'parsing', parsed: p.parsed, total: p.total });
+      };
       try {
         const res = isMpr
-          ? await parseMprImportFile(asset.uri, asset.name ?? '清单.xlsx')
-          : await parseImportFile(asset.uri, asset.name ?? '清单.xlsx');
+          ? await parseMprImportFile(asset.uri, asset.name ?? '清单.xlsx', onParseProgress)
+          : await parseImportFile(asset.uri, asset.name ?? '清单.xlsx', onParseProgress);
         setParsed(res);
+        setProgress(null);
         if (res.items.length === 0) {
           Toast.show({
             type: 'error',
@@ -63,10 +74,12 @@ export default function ImportPage() {
           Toast.show({
             type: 'success',
             text1: `解析完成：识别 ${res.items.length} 条记录`,
+            text2: res.totalRows > 0 ? `共 ${res.totalRows} 行数据` : undefined,
             position: 'bottom',
           });
         }
       } catch (e) {
+        setProgress(null);
         Toast.show({
           type: 'error',
           text1: '文件解析失败',
@@ -75,6 +88,7 @@ export default function ImportPage() {
         });
       }
     } catch (e) {
+      setProgress(null);
       Toast.show({
         type: 'error',
         text1: '选择文件失败',
@@ -89,9 +103,10 @@ export default function ImportPage() {
   const doImport = useCallback(async () => {
     if (!parsed || parsed.items.length === 0) return;
     setImporting(true);
-    setProgress({ processed: 0, total: parsed.items.length });
+    setProgress({ phase: 'importing', processed: 0, total: parsed.items.length });
     try {
-      const onProgress = (p: { processed: number; total: number }) => setProgress(p);
+      const onProgress = (p: { processed: number; total: number }) =>
+        setProgress({ phase: 'importing', processed: p.processed, total: p.total });
       const result = isMpr
         ? await importMprBatch(parsed.items, onProgress)
         : await importEquipmentBatch(parsed.items, onProgress);
@@ -139,8 +154,27 @@ export default function ImportPage() {
             isDisabled={picking || importing}
           >
             <Ionicons name="document-attach-outline" size={18} color="#FFFFFF" />
-            <Button.Label>{picking ? '请选择文件…' : parsed ? '重新选择文件' : '选择清单文件'}</Button.Label>
+            <Button.Label>
+              {picking
+                ? (progress?.phase === 'parsing'
+                    ? `识别中… ${progress.total > 0 ? `${Math.min(progress.parsed, progress.total)}/${progress.total} 行` : ''}`
+                    : '请选择文件…')
+                : parsed ? '重新选择文件' : '选择清单文件'}
+            </Button.Label>
           </Button>
+          {progress?.phase === 'parsing' ? (
+            <View className="mt-3">
+              <View className="h-1.5 rounded-full bg-background-tertiary overflow-hidden">
+                <View
+                  className="h-full rounded-full bg-accent"
+                  style={{ width: `${progress.total > 0 ? Math.min(100, (progress.parsed / progress.total) * 100) : 0}%` }}
+                />
+              </View>
+              <Text className="text-muted text-xs mt-1.5">
+                正在识别清单数据，请稍候…（已解析 {Math.min(progress.parsed, progress.total)} / {progress.total} 行）
+              </Text>
+            </View>
+          ) : null}
         </View>
 
         {parsed ? (
@@ -202,7 +236,7 @@ export default function ImportPage() {
             {importing ? <ActivityIndicator color="#FFFFFF" size="small" /> : null}
             <Button.Label>
               {importing
-                ? (progress && progress.total > 0
+                ? (progress?.phase === 'importing' && progress.total > 0
                     ? `导入中 ${Math.round((progress.processed / progress.total) * 100)}%（${progress.processed}/${progress.total}）`
                     : '导入中…')
                 : `导入 ${parsed.items.length} 条`}

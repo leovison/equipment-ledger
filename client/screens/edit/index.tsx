@@ -15,6 +15,7 @@ import {
   createEquipment,
   updateEquipment,
   persistImage,
+  persistVideo,
 } from '@/utils/database';
 import {
   MprRecord,
@@ -28,10 +29,11 @@ const LEVEL_OPTIONS = ['Ⅰ', 'Ⅱ', 'Ⅲ', 'A', 'B', 'C', '1', '2', '3'];
 
 type RecordType = 'equipment' | 'mpr';
 
-/** 图片选择/拍照共用逻辑 */
+/** 图片选择/拍照共用逻辑（含视频：相册视频、录制视频） */
 function useImagePicker() {
   const [saving, setSaving] = useState(false);
   const [images, setImages] = useState<string[]>([]);
+  const [videos, setVideos] = useState<string[]>([]);
 
   const pickImages = useCallback(async () => {
     const result = await ImagePicker.launchImageLibraryAsync({
@@ -83,18 +85,87 @@ function useImagePicker() {
     }
   }, []);
 
+  const pickVideos = useCallback(async () => {
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['videos'],
+      allowsMultipleSelection: true,
+      selectionLimit: 10 - videos.length,
+    });
+    if (result.canceled) return;
+    const newUris = result.assets.map((a) => a.uri).filter(Boolean);
+    if (newUris.length === 0) return;
+    setSaving(true);
+    try {
+      const persisted: string[] = [];
+      for (const uri of newUris) {
+        persisted.push(await persistVideo(uri));
+      }
+      setVideos((prev) => [...prev, ...persisted]);
+      Toast.show({ type: 'success', text1: `已添加 ${persisted.length} 个视频`, position: 'bottom' });
+    } catch (e) {
+      Toast.show({ type: 'error', text1: '视频保存失败', text2: e instanceof Error ? e.message : '未知错误', position: 'bottom' });
+    } finally {
+      setSaving(false);
+    }
+  }, [videos.length]);
+
+  const recordVideo = useCallback(async () => {
+    const permission = await ImagePicker.requestCameraPermissionsAsync();
+    if (!permission.granted) {
+      Toast.show({ type: 'error', text1: '需要相机权限才能录制视频', position: 'bottom' });
+      return;
+    }
+    const result = await ImagePicker.launchCameraAsync({
+      mediaTypes: ['videos'],
+      videoMaxDuration: 60,
+    });
+    if (result.canceled) return;
+    const uri = result.assets[0]?.uri;
+    if (!uri) return;
+    setSaving(true);
+    try {
+      const persisted = await persistVideo(uri);
+      setVideos((prev) => [...prev, persisted]);
+      Toast.show({ type: 'success', text1: '已添加视频', position: 'bottom' });
+    } catch (e) {
+      Toast.show({ type: 'error', text1: '视频保存失败', text2: e instanceof Error ? e.message : '未知错误', position: 'bottom' });
+    } finally {
+      setSaving(false);
+    }
+  }, []);
+
   const removeImage = useCallback((index: number) => {
     setImages((prev) => prev.filter((_, i) => i !== index));
   }, []);
 
-  return { images, setImages, pickImages, takePhoto, removeImage, saving };
+  const removeVideo = useCallback((index: number) => {
+    setVideos((prev) => prev.filter((_, i) => i !== index));
+  }, []);
+
+  return {
+    images,
+    videos,
+    setImages,
+    setVideos,
+    pickImages,
+    takePhoto,
+    pickVideos,
+    recordVideo,
+    removeImage,
+    removeVideo,
+    saving,
+  };
 }
 
-function ImageSection({ images, pickImages, takePhoto, removeImage }: {
+function ImageSection({ images, videos, pickImages, takePhoto, pickVideos, recordVideo, removeImage, removeVideo }: {
   images: string[];
+  videos: string[];
   pickImages: () => void;
   takePhoto: () => void;
+  pickVideos: () => void;
+  recordVideo: () => void;
   removeImage: (i: number) => void;
+  removeVideo: (i: number) => void;
 }) {
   return (
     <View className="bg-surface rounded-xl border border-separator p-4 mb-4">
@@ -126,6 +197,42 @@ function ImageSection({ images, pickImages, takePhoto, removeImage }: {
           </>
         ) : null}
       </View>
+
+      <View className="flex-row items-center justify-between mt-4 mb-2">
+        <Text className="text-foreground font-semibold">现场视频（{videos.length}）</Text>
+      </View>
+      {videos.length > 0 ? (
+        <View className="gap-2">
+          {videos.map((video, i) => (
+            <View key={`${video}-${i}`} className="flex-row items-center gap-2 bg-background rounded-lg border border-separator px-3 py-2">
+              <Ionicons name="videocam" size={20} color={NUCLEAR_BLUE} />
+              <Text className="text-foreground text-sm flex-1" numberOfLines={1}>
+                视频 {i + 1}
+              </Text>
+              <Pressable
+                onPress={() => removeVideo(i)}
+                className="bg-black/60 rounded-full w-6 h-6 items-center justify-center active:opacity-70"
+              >
+                <Ionicons name="close" size={14} color="#FFFFFF" />
+              </Pressable>
+            </View>
+          ))}
+        </View>
+      ) : (
+        <Text className="text-muted text-sm py-1">暂无视频，可选择相册视频或现场录制</Text>
+      )}
+      {videos.length < 10 ? (
+        <View className="flex-row gap-2 mt-2">
+          <Pressable onPress={pickVideos} className="flex-1 flex-row items-center justify-center py-2.5 rounded-lg border border-dashed border-accent/50 active:bg-accent-soft">
+            <Ionicons name="videocam-outline" size={18} color={NUCLEAR_BLUE} />
+            <Text className="text-accent text-xs ml-1">相册视频</Text>
+          </Pressable>
+          <Pressable onPress={recordVideo} className="flex-1 flex-row items-center justify-center py-2.5 rounded-lg border border-dashed border-accent/50 active:bg-accent-soft">
+            <Ionicons name="recording-outline" size={18} color={NUCLEAR_BLUE} />
+            <Text className="text-accent text-xs ml-1">录制视频</Text>
+          </Pressable>
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -170,6 +277,7 @@ function EquipmentForm({
         setLevel(data.level);
         setRemark(data.remark);
         imagePicker.setImages(data.images);
+        imagePicker.setVideos(data.videos);
       }
       setLoading(false);
     })();
@@ -193,6 +301,7 @@ function EquipmentForm({
         level,
         remark,
         images: imagePicker.images,
+        videos: imagePicker.videos,
       };
       if (isEdit) {
         await updateEquipment(Number(id), input);
@@ -207,7 +316,7 @@ function EquipmentForm({
     } finally {
       setSaving(false);
     }
-  }, [code, name, bodyLocation, operatorLocation, powerLocation, gasLocation, level, remark, imagePicker.images, isEdit, id, router]);
+  }, [code, name, bodyLocation, operatorLocation, powerLocation, gasLocation, level, remark, imagePicker.images, imagePicker.videos, isEdit, id, router]);
 
   if (loading) {
     return (
@@ -284,7 +393,16 @@ function EquipmentForm({
           </TextField>
         </View>
 
-        <ImageSection images={imagePicker.images} pickImages={imagePicker.pickImages} takePhoto={imagePicker.takePhoto} removeImage={imagePicker.removeImage} />
+        <ImageSection
+          images={imagePicker.images}
+          videos={imagePicker.videos}
+          pickImages={imagePicker.pickImages}
+          takePhoto={imagePicker.takePhoto}
+          pickVideos={imagePicker.pickVideos}
+          recordVideo={imagePicker.recordVideo}
+          removeImage={imagePicker.removeImage}
+          removeVideo={imagePicker.removeVideo}
+        />
 
         <Button size="lg" onPress={handleSave} isDisabled={saving}>
           <Button.Label>{saving ? '保存中…' : isEdit ? '保存修改' : '保存并新增'}</Button.Label>
@@ -328,6 +446,7 @@ function MprForm({
         setAlarm(data.alarm);
         setRemark(data.remark);
         imagePicker.setImages(data.images);
+        imagePicker.setVideos(data.videos);
       }
       setLoading(false);
     })();
@@ -349,6 +468,7 @@ function MprForm({
         alarm,
         remark,
         images: imagePicker.images,
+        videos: imagePicker.videos,
       };
       if (isEdit) {
         await updateMpr(Number(id), input);
@@ -363,7 +483,7 @@ function MprForm({
     } finally {
       setSaving(false);
     }
-  }, [code, name, range, setValue, alarm, remark, imagePicker.images, isEdit, id, router]);
+  }, [code, name, range, setValue, alarm, remark, imagePicker.images, imagePicker.videos, isEdit, id, router]);
 
   if (loading) {
     return (
@@ -421,7 +541,16 @@ function MprForm({
           </TextField>
         </View>
 
-        <ImageSection images={imagePicker.images} pickImages={imagePicker.pickImages} takePhoto={imagePicker.takePhoto} removeImage={imagePicker.removeImage} />
+        <ImageSection
+          images={imagePicker.images}
+          videos={imagePicker.videos}
+          pickImages={imagePicker.pickImages}
+          takePhoto={imagePicker.takePhoto}
+          pickVideos={imagePicker.pickVideos}
+          recordVideo={imagePicker.recordVideo}
+          removeImage={imagePicker.removeImage}
+          removeVideo={imagePicker.removeVideo}
+        />
 
         <Button size="lg" onPress={handleSave} isDisabled={saving}>
           <Button.Label>{saving ? '保存中…' : isEdit ? '保存修改' : '保存并新增'}</Button.Label>

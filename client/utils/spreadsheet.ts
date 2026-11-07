@@ -18,6 +18,12 @@ import { decode as base64Decode } from 'js-base64';
 
 const BASE64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
+/** 解析进度回调（大文件解析时按行数回报，供界面展示识别进度） */
+export interface ParseProgress {
+  parsed: number;
+  total: number;
+}
+
 /** 解码 base64 头部若干原始字节，用于文件类型嗅探 */
 function base64HeadBytes(b64: string, n: number): number[] {
   const out: number[] = [];
@@ -69,12 +75,19 @@ function extractTexts(inner: string): string {
 /**
  * 手写 CSV 解析（支持引号包裹、"" 转义、\r\n 换行）
  * 直接返回行数组，不构造大对象。
+ * onProgress 可选：大文件解析时按行数回报进度。
  */
-export function parseCsvRows(text: string): string[][] {
+export function parseCsvRows(text: string, onProgress?: (p: ParseProgress) => void): string[][] {
+  // 预估总行数（统计换行符），用于进度显示
+  let total = 1;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\n') total += 1;
+  }
   const rows: string[][] = [];
   let row: string[] = [];
   let field = '';
   let inQuotes = false;
+  let parsedCount = 0;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (inQuotes) {
@@ -99,6 +112,10 @@ export function parseCsvRows(text: string): string[][] {
       field = '';
       rows.push(row);
       row = [];
+      parsedCount += 1;
+      if (onProgress && parsedCount % 5000 === 0) {
+        onProgress({ parsed: parsedCount, total });
+      }
     } else {
       field += ch;
     }
@@ -107,6 +124,7 @@ export function parseCsvRows(text: string): string[][] {
     row.push(field);
     rows.push(row);
   }
+  onProgress?.({ parsed: rows.length, total: Math.max(rows.length, total) });
   return rows;
 }
 
@@ -117,6 +135,7 @@ export function parseCsvRows(text: string): string[][] {
 export async function parseXlsxRows(
   base64: string,
   fileName: string,
+  onProgress?: (p: ParseProgress) => void,
 ): Promise<{ headers: string[]; rows: unknown[][] }> {
   let zip: JSZip;
   try {
@@ -162,10 +181,21 @@ export async function parseXlsxRows(
 
   // 逐行解析 sheet XML
   const rows: unknown[][] = [];
+  // 预估总行数（统计 <row 标签数量），用于进度显示
+  let totalRows = 0;
+  {
+    const countRegex = /<row\b/g;
+    while (countRegex.exec(sheetXml) !== null) totalRows += 1;
+  }
   const rowRegex = /<row\b[^>]*>([\s\S]*?)<\/row>/g;
   let rm: RegExpExecArray | null;
+  let parsedCount = 0;
   const cellRegex = /<c\b[^>]*?(?:\/>|>[\s\S]*?<\/c>)/g;
   while ((rm = rowRegex.exec(sheetXml)) !== null) {
+    parsedCount += 1;
+    if (onProgress && parsedCount % 5000 === 0) {
+      onProgress({ parsed: parsedCount, total: totalRows });
+    }
     const rowXml = rm[1];
     const rowArr: unknown[] = [];
     let cm: RegExpExecArray | null;
@@ -204,6 +234,7 @@ export async function parseXlsxRows(
   if (rows.length === 0) {
     throw new Error(`文件中没有可读取的数据行（文件：${fileName}）`);
   }
+  onProgress?.({ parsed: rows.length, total: Math.max(rows.length, totalRows) });
   const headers = (rows[0] ?? []).map((h) => String(h ?? '').trim());
   return { headers, rows };
 }
@@ -215,6 +246,7 @@ export async function parseXlsxRows(
 export async function readSpreadsheetRows(
   base64: string,
   fileName: string,
+  onProgress?: (p: ParseProgress) => void,
 ): Promise<{ rawHeaders: string[]; dataRows: Record<string, unknown>[]; totalRows: number }> {
   const ext = (fileName.split('.').pop() ?? '').toLowerCase();
   const head = base64HeadBytes(base64, 8);
@@ -225,7 +257,7 @@ export async function readSpreadsheetRows(
   let rows: unknown[][];
 
   if (ext === 'xlsx' || (isZip && ext !== 'csv' && ext !== 'txt' && ext !== 'xls')) {
-    const parsed = await parseXlsxRows(base64, fileName);
+    const parsed = await parseXlsxRows(base64, fileName, onProgress);
     rawHeaders = parsed.headers;
     rows = parsed.rows;
   } else if (ext === 'xls' || isCfb) {
@@ -268,11 +300,14 @@ export async function readSpreadsheetRows(
         range: { s: { r: r0, c: 0 }, e: { r: end, c: maxCol } },
       }) as unknown[][];
       rows.push(...block);
+      onProgress?.({ parsed: Math.min(r0 + CHUNK, totalRows), total: totalRows });
+      // 让出事件循环，刷新进度 UI
+      await new Promise((resolve) => setTimeout(resolve, 0));
     }
   } else {
     // CSV / TXT / 文本内容
     const text = base64Decode(base64);
-    rows = parseCsvRows(text);
+    rows = parseCsvRows(text, onProgress);
     if (rows.length === 0) {
       throw new Error(`文件中没有可读取的数据行（文件：${fileName}）`);
     }

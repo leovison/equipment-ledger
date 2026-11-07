@@ -1,6 +1,7 @@
 import * as SQLite from 'expo-sqlite';
 import * as FileSystem from 'expo-file-system/legacy';
 import { Platform } from 'react-native';
+import { toLikePattern } from './search';
 
 /**
  * 设备台账数据模型
@@ -27,6 +28,8 @@ export interface Equipment {
   remark: string;
   /** 图片本地路径数组（JSON 序列化存储） */
   images: string[];
+  /** 视频本地路径数组（JSON 序列化存储） */
+  videos: string[];
   /** 创建时间 ISO */
   created_at: string;
   /** 更新时间 ISO */
@@ -44,6 +47,7 @@ export interface EquipmentInput {
   level?: string;
   remark?: string;
   images?: string[];
+  videos?: string[];
 }
 
 let db: SQLite.SQLiteDatabase | null = null;
@@ -71,6 +75,7 @@ function initTables(): void {
       level TEXT NOT NULL DEFAULT '',
       remark TEXT NOT NULL DEFAULT '',
       images TEXT NOT NULL DEFAULT '[]',
+      videos TEXT NOT NULL DEFAULT '[]',
       created_at TEXT NOT NULL DEFAULT '',
       updated_at TEXT NOT NULL DEFAULT ''
     );
@@ -83,9 +88,24 @@ function initTables(): void {
   } catch {
     // 旧数据存在重复编码时跳过唯一索引；应用层新增/修改仍会校验编码唯一
   }
+  // 升版增量：视频附件字段（旧库无此列时补充）
+  try {
+    database.execSync("ALTER TABLE equipment ADD COLUMN videos TEXT NOT NULL DEFAULT '[]'");
+  } catch {
+    // 列已存在时忽略
+  }
 }
 
 function parseImages(raw: string): string[] {
+  try {
+    const parsed = JSON.parse(raw || '[]');
+    return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function parseVideos(raw: string): string[] {
   try {
     const parsed = JSON.parse(raw || '[]');
     return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
@@ -107,6 +127,7 @@ function rowToEquipment(row: Record<string, unknown>): Equipment {
     level: String(row.level || ''),
     remark: String(row.remark || ''),
     images: parseImages(String(row.images || '[]')),
+    videos: parseVideos(String(row.videos || '[]')),
     created_at: String(row.created_at || ''),
     updated_at: String(row.updated_at || ''),
   };
@@ -118,7 +139,7 @@ export interface QueryFilter {
 }
 
 /**
- * 查询设备列表，支持关键词（编码/名称/备注）与分级筛选
+ * 查询设备列表，支持关键词（编码/名称/备注，* 通配符）与分级筛选
  */
 export async function queryEquipment(filter?: QueryFilter): Promise<Equipment[]> {
   const database = getDb();
@@ -126,8 +147,8 @@ export async function queryEquipment(filter?: QueryFilter): Promise<Equipment[]>
   const params: SQLite.SQLiteBindParams = [];
 
   if (filter?.keyword?.trim()) {
-    const kw = `%${filter.keyword.trim()}%`;
-    conditions.push('(code LIKE ? OR name LIKE ? OR remark LIKE ? OR body_location LIKE ? OR operator_location LIKE ? OR power_location LIKE ? OR gas_location LIKE ?)');
+    const kw = toLikePattern(filter.keyword.trim());
+    conditions.push('(code LIKE ? ESCAPE \'\\\' OR name LIKE ? ESCAPE \'\\\' OR remark LIKE ? ESCAPE \'\\\' OR body_location LIKE ? ESCAPE \'\\\' OR operator_location LIKE ? ESCAPE \'\\\' OR power_location LIKE ? ESCAPE \'\\\' OR gas_location LIKE ? ESCAPE \'\\\')');
     params.push(kw, kw, kw, kw, kw, kw, kw);
   }
   if (filter?.level?.trim()) {
@@ -189,10 +210,11 @@ export async function createEquipment(input: EquipmentInput): Promise<Equipment>
     }
   }
   const images = JSON.stringify(input.images ?? []);
+  const videos = JSON.stringify(input.videos ?? []);
 
   const result = await database.runAsync(
-    `INSERT INTO equipment (seq, code, name, body_location, operator_location, power_location, gas_location, level, remark, images, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO equipment (seq, code, name, body_location, operator_location, power_location, gas_location, level, remark, images, videos, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     seq,
     code,
     input.name.trim(),
@@ -203,6 +225,7 @@ export async function createEquipment(input: EquipmentInput): Promise<Equipment>
     input.level?.trim() ?? '',
     input.remark?.trim() ?? '',
     images,
+    videos,
     now,
     now,
   );
@@ -236,11 +259,16 @@ export async function updateEquipment(id: number, input: Partial<EquipmentInput>
     : current.images.length > 0
       ? JSON.stringify(current.images)
       : '[]';
+  const videos = input.videos !== undefined
+    ? JSON.stringify(input.videos)
+    : current.videos.length > 0
+      ? JSON.stringify(current.videos)
+      : '[]';
 
   await database.runAsync(
     `UPDATE equipment SET
        seq = ?, code = ?, name = ?, body_location = ?, operator_location = ?,
-       power_location = ?, gas_location = ?, level = ?, remark = ?, images = ?, updated_at = ?
+       power_location = ?, gas_location = ?, level = ?, remark = ?, images = ?, videos = ?, updated_at = ?
      WHERE id = ?`,
     // 序号保持原值（自动生成，不允许修改）
     current.seq,
@@ -253,6 +281,7 @@ export async function updateEquipment(id: number, input: Partial<EquipmentInput>
     input.level?.trim() ?? current.level,
     input.remark?.trim() ?? current.remark,
     images,
+    videos,
     now,
     id,
   );
@@ -377,8 +406,8 @@ export async function importEquipmentBatch(
         } else {
           nextSeq += 1;
           await database.runAsync(
-            `INSERT INTO equipment (seq, code, name, body_location, operator_location, power_location, gas_location, level, remark, images, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO equipment (seq, code, name, body_location, operator_location, power_location, gas_location, level, remark, images, videos, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             nextSeq,
             code,
             item.name?.trim() ?? '',
@@ -389,6 +418,7 @@ export async function importEquipmentBatch(
             item.level?.trim() ?? '',
             item.remark?.trim() ?? '',
             JSON.stringify(item.images ?? []),
+            JSON.stringify(item.videos ?? []),
             now,
             now,
           );
@@ -443,6 +473,41 @@ export async function persistImage(uri: string): Promise<string> {
   const dir = await ensureImageDirectory();
   const extMatch = uri.match(/\.(jpg|jpeg|png|webp|heic|gif)(\?|$)/i);
   const ext = extMatch ? extMatch[1].toLowerCase() : 'jpg';
+  const filename = `${Date.now()}_${Math.floor(Math.random() * 100000)}.${ext}`;
+  const target = `${dir}${filename}`;
+  const info = await FileSystem.getInfoAsync(uri);
+  if (!info.exists) {
+    return uri;
+  }
+  await FileSystem.copyAsync({ from: uri, to: target });
+  return target;
+}
+
+/**
+ * 视频目录：确保应用文档目录下的 equipment-videos 子目录存在
+ */
+export async function ensureVideoDirectory(): Promise<string> {
+  if (Platform.OS === 'web') {
+    return '';
+  }
+  const dir = `${FileSystem.documentDirectory}equipment-videos/`;
+  const info = await FileSystem.getInfoAsync(dir);
+  if (!info.exists) {
+    await FileSystem.makeDirectoryAsync(dir, { intermediates: true });
+  }
+  return dir;
+}
+
+/**
+ * 将视频临时/缓存文件复制到应用视频目录，返回持久化路径
+ */
+export async function persistVideo(uri: string): Promise<string> {
+  if (Platform.OS === 'web') {
+    return uri;
+  }
+  const dir = await ensureVideoDirectory();
+  const extMatch = uri.match(/\.(mp4|mov|m4v|avi|mkv|webm|3gp)(\?|$)/i);
+  const ext = extMatch ? extMatch[1].toLowerCase() : 'mp4';
   const filename = `${Date.now()}_${Math.floor(Math.random() * 100000)}.${ext}`;
   const target = `${dir}${filename}`;
   const info = await FileSystem.getInfoAsync(uri);

@@ -10,6 +10,8 @@ import { Screen } from '@/components/Screen';
 import { NUCLEAR_BLUE } from '@/components/NuclearHeader';
 import { Button, Chip, SearchField } from '@/heroui';
 import { MprRecord, queryMpr } from '@/utils/mpr-database';
+import { matchesKeyword } from '@/utils/search';
+import { exportTableToExcel, shareFile, makeExportFileName } from '@/utils/export';
 import { useSafeRouter } from '@/hooks/useSafeRouter';
 
 const ALARM_COLOR = '#D64541';
@@ -92,6 +94,19 @@ function MprCard({
                   contentFit="cover"
                 />
               ))}
+              {item.videos.length > 0 ? (
+                <View className="w-14 h-14 rounded-lg bg-background-tertiary items-center justify-center">
+                  <Ionicons name="videocam" size={22} color={NUCLEAR_BLUE} />
+                </View>
+              ) : null}
+            </View>
+          </ScrollView>
+        ) : item.videos.length > 0 ? (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} className="mt-2.5 -mx-1">
+            <View className="flex-row gap-1.5 px-1">
+              <View className="w-14 h-14 rounded-lg bg-background-tertiary items-center justify-center">
+                <Ionicons name="videocam" size={22} color={NUCLEAR_BLUE} />
+              </View>
             </View>
           </ScrollView>
         ) : null}
@@ -125,6 +140,7 @@ export default function MprPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [keyword, setKeyword] = useState('');
   const [alarmFilter, setAlarmFilter] = useState<'all' | 'has' | 'none'>('all');
+  const [exporting, setExporting] = useState(false);
 
   const load = useCallback(async () => {
     const list = await queryMpr();
@@ -139,22 +155,15 @@ export default function MprPage() {
   );
 
   const filtered = useMemo(() => {
-    const kw = keyword.trim().toLowerCase();
+    const kw = keyword.trim();
     return items.filter((item) => {
       if (alarmFilter === 'has' && !item.alarm?.trim()) return false;
       if (alarmFilter === 'none' && item.alarm?.trim()) return false;
       if (!kw) return true;
-      const haystack = [
-        item.code,
-        item.name,
-        item.range,
-        item.set_value,
-        item.alarm,
-        item.remark,
-      ]
-        .join(' ')
-        .toLowerCase();
-      return haystack.includes(kw);
+      return matchesKeyword(
+        [item.code, item.name, item.range, item.set_value, item.alarm, item.remark],
+        kw,
+      );
     });
   }, [items, keyword, alarmFilter]);
 
@@ -163,6 +172,39 @@ export default function MprPage() {
     await load();
     setRefreshing(false);
   }, [load]);
+
+  const handleExport = useCallback(async () => {
+    if (exporting) return;
+    if (filtered.length === 0) {
+      Toast.show({ type: 'error', text1: '没有可导出的数据', position: 'bottom' });
+      return;
+    }
+    setExporting(true);
+    Toast.show({ type: 'info', text1: `正在生成 Excel（${filtered.length} 条）…`, position: 'bottom' });
+    try {
+      const headers = ['序号', '编码', '名称', '范围', '定值', '报警', '备注'];
+      const rows = filtered.map((item) => [
+        item.seq ?? '',
+        item.code,
+        item.name ?? '',
+        item.range ?? '',
+        item.set_value ?? '',
+        item.alarm ?? '',
+        item.remark ?? '',
+      ]);
+      const uri = await exportTableToExcel({
+        sheetName: 'PMS台账',
+        headers,
+        rows,
+        fileName: makeExportFileName('PMS台账'),
+      });
+      await shareFile(uri);
+    } catch (e) {
+      Toast.show({ type: 'error', text1: '导出失败', text2: e instanceof Error ? e.message : '未知错误', position: 'bottom' });
+    } finally {
+      setExporting(false);
+    }
+  }, [filtered, exporting]);
 
   return (
     <Screen statusBarStyle="light" safeAreaEdges={['left', 'right', 'bottom']}>
@@ -177,6 +219,9 @@ export default function MprPage() {
             <Text className="text-white text-xl font-bold">PMS</Text>
           </View>
           <View className="flex-row items-center gap-3">
+            <Pressable onPress={handleExport} className="p-1.5 active:opacity-70">
+              <Ionicons name="cloud-download-outline" size={22} color="#FFFFFF" />
+            </Pressable>
             <Pressable onPress={() => router.push('/import', { type: 'mpr' })} className="p-1.5 active:opacity-70">
               <Ionicons name="cloud-upload-outline" size={22} color="#FFFFFF" />
             </Pressable>
@@ -192,7 +237,7 @@ export default function MprPage() {
           <SearchField value={keyword} onChange={setKeyword}>
             <SearchField.Group>
               <SearchField.SearchIcon />
-              <SearchField.Input placeholder="搜索编码 / 名称 / 范围 / 定值 / 报警 / 备注" />
+              <SearchField.Input placeholder="搜索编码 / 名称 / 范围 / 定值 / 报警 / 备注（支持 * 通配符）" />
               <SearchField.ClearButton />
             </SearchField.Group>
           </SearchField>

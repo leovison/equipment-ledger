@@ -1,4 +1,5 @@
 import * as SQLite from 'expo-sqlite';
+import { toLikePattern } from './search';
 
 /**
  * MPR 台账数据模型（范围 / 定值 / 报警参数记录）
@@ -21,6 +22,8 @@ export interface MprRecord {
   remark: string;
   /** 图片本地路径数组（JSON 序列化存储） */
   images: string[];
+  /** 视频本地路径数组（JSON 序列化存储） */
+  videos: string[];
   /** 创建时间 ISO */
   created_at: string;
   /** 更新时间 ISO */
@@ -36,6 +39,7 @@ export interface MprInput {
   alarm?: string;
   remark?: string;
   images?: string[];
+  videos?: string[];
 }
 
 let mprDb: SQLite.SQLiteDatabase | null = null;
@@ -61,6 +65,7 @@ function initMprTables(): void {
       alarm TEXT NOT NULL DEFAULT '',
       remark TEXT NOT NULL DEFAULT '',
       images TEXT NOT NULL DEFAULT '[]',
+      videos TEXT NOT NULL DEFAULT '[]',
       created_at TEXT NOT NULL DEFAULT '',
       updated_at TEXT NOT NULL DEFAULT ''
     );
@@ -73,9 +78,24 @@ function initMprTables(): void {
   } catch {
     // 旧数据存在重复编码时跳过唯一索引；应用层新增/修改仍会校验编码唯一
   }
+  // 升版增量：视频附件字段（旧库无此列时补充）
+  try {
+    database.execSync("ALTER TABLE mpr ADD COLUMN videos TEXT NOT NULL DEFAULT '[]'");
+  } catch {
+    // 列已存在时忽略
+  }
 }
 
 function parseImages(raw: string): string[] {
+  try {
+    const parsed = JSON.parse(raw || '[]');
+    return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function parseVideos(raw: string): string[] {
   try {
     const parsed = JSON.parse(raw || '[]');
     return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
@@ -95,6 +115,7 @@ function rowToMpr(row: Record<string, unknown>): MprRecord {
     alarm: String(row.alarm || ''),
     remark: String(row.remark || ''),
     images: parseImages(String(row.images || '[]')),
+    videos: parseVideos(String(row.videos || '[]')),
     created_at: String(row.created_at || ''),
     updated_at: String(row.updated_at || ''),
   };
@@ -114,8 +135,8 @@ export async function queryMpr(filter?: MprQueryFilter): Promise<MprRecord[]> {
   const params: SQLite.SQLiteBindParams = [];
 
   if (filter?.keyword?.trim()) {
-    const kw = `%${filter.keyword.trim()}%`;
-    conditions.push('(code LIKE ? OR name LIKE ? OR range LIKE ? OR set_value LIKE ? OR alarm LIKE ? OR remark LIKE ?)');
+    const kw = toLikePattern(filter.keyword.trim());
+    conditions.push('(code LIKE ? ESCAPE \'\\\' OR name LIKE ? ESCAPE \'\\\' OR range LIKE ? ESCAPE \'\\\' OR set_value LIKE ? ESCAPE \'\\\' OR alarm LIKE ? ESCAPE \'\\\' OR remark LIKE ? ESCAPE \'\\\')');
     params.push(kw, kw, kw, kw, kw, kw);
   }
   if (filter?.alarm === 'has') {
@@ -179,10 +200,11 @@ export async function createMpr(input: MprInput): Promise<MprRecord> {
     }
   }
   const images = JSON.stringify(input.images ?? []);
+  const videos = JSON.stringify(input.videos ?? []);
 
   const result = await database.runAsync(
-    `INSERT INTO mpr (seq, code, name, range, set_value, alarm, remark, images, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO mpr (seq, code, name, range, set_value, alarm, remark, images, videos, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     seq,
     code,
     input.name.trim(),
@@ -191,6 +213,7 @@ export async function createMpr(input: MprInput): Promise<MprRecord> {
     input.alarm?.trim() ?? '',
     input.remark?.trim() ?? '',
     images,
+    videos,
     now,
     now,
   );
@@ -224,11 +247,16 @@ export async function updateMpr(id: number, input: Partial<MprInput>): Promise<M
     : current.images.length > 0
       ? JSON.stringify(current.images)
       : '[]';
+  const videos = input.videos !== undefined
+    ? JSON.stringify(input.videos)
+    : current.videos.length > 0
+      ? JSON.stringify(current.videos)
+      : '[]';
 
   await database.runAsync(
     `UPDATE mpr SET
        seq = ?, code = ?, name = ?, range = ?, set_value = ?,
-       alarm = ?, remark = ?, images = ?, updated_at = ?
+       alarm = ?, remark = ?, images = ?, videos = ?, updated_at = ?
      WHERE id = ?`,
     // 序号保持原值（自动生成，不允许修改）
     current.seq,
@@ -239,6 +267,7 @@ export async function updateMpr(id: number, input: Partial<MprInput>): Promise<M
     input.alarm?.trim() ?? current.alarm,
     input.remark?.trim() ?? current.remark,
     images,
+    videos,
     now,
     id,
   );
@@ -359,8 +388,8 @@ export async function importMprBatch(
         } else {
           nextSeq += 1;
           await database.runAsync(
-            `INSERT INTO mpr (seq, code, name, range, set_value, alarm, remark, images, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO mpr (seq, code, name, range, set_value, alarm, remark, images, videos, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             nextSeq,
             code,
             item.name?.trim() ?? '',
@@ -369,6 +398,7 @@ export async function importMprBatch(
             item.alarm?.trim() ?? '',
             item.remark?.trim() ?? '',
             JSON.stringify(item.images ?? []),
+            JSON.stringify(item.videos ?? []),
             now,
             now,
           );

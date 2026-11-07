@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { View, Text, ScrollView, Pressable, Alert } from 'react-native';
 import { Image } from 'expo-image';
+import { Video, ResizeMode } from 'expo-av';
 import { Ionicons } from '@expo/vector-icons';
 import Toast from 'react-native-toast-message';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -49,6 +50,37 @@ function DetailImages({ title, images, onManage }: { title: string; images: stri
       ) : (
         <Text className="text-muted text-sm py-2">暂无图片</Text>
       )}
+    </View>
+  );
+}
+
+function DetailVideos({ title, videos, onManage }: { title: string; videos: string[]; onManage?: () => void }) {
+  const [players, setPlayers] = useState<Record<number, boolean>>({});
+  if (videos.length === 0) return null;
+  return (
+    <View className="bg-surface rounded-xl border border-separator p-4 mb-4">
+      <View className="flex-row items-center justify-between mb-2">
+        <Text className="text-foreground font-semibold">{title}（{videos.length}）</Text>
+        {onManage ? (
+          <Pressable onPress={onManage} className="active:opacity-70">
+            <Text className="text-accent text-sm">添加/管理</Text>
+          </Pressable>
+        ) : null}
+      </View>
+      <View className="gap-3">
+        {videos.map((video, i) => (
+          <View key={`${i}-${video}`} className="overflow-hidden rounded-xl bg-background-tertiary">
+            <Video
+              source={{ uri: video }}
+              style={{ width: '100%', height: 190 }}
+              useNativeControls
+              resizeMode={ResizeMode.CONTAIN}
+              shouldPlay={false}
+            />
+            <Text className="text-muted text-xs px-3 py-1.5">视频 {i + 1}</Text>
+          </View>
+        ))}
+      </View>
     </View>
   );
 }
@@ -161,6 +193,7 @@ function EquipmentDetail({ id }: { id: number }) {
         </View>
 
         <DetailImages title="图片" images={item.images} onManage={() => router.push('/edit', { id: item.id })} />
+        <DetailVideos title="视频" videos={item.videos} onManage={() => router.push('/edit', { id: item.id })} />
       </ScrollView>
 
       <View className="absolute bottom-0 left-0 right-0 bg-surface/95 border-t border-separator px-4 py-3 flex-row gap-3" style={{ paddingBottom: insets.bottom + 8 }}>
@@ -277,6 +310,7 @@ function MprDetail({ id }: { id: number }) {
         </View>
 
         <DetailImages title="图片" images={item.images} onManage={() => router.push('/edit', { id: item.id, type: 'mpr' })} />
+        <DetailVideos title="视频" videos={item.videos} onManage={() => router.push('/edit', { id: item.id, type: 'mpr' })} />
       </ScrollView>
 
       <View className="absolute bottom-0 left-0 right-0 bg-surface/95 border-t border-separator px-4 py-3 flex-row gap-3" style={{ paddingBottom: insets.bottom + 8 }}>

@@ -1,7 +1,7 @@
 import * as FileSystem from 'expo-file-system/legacy';
 import { Platform } from 'react-native';
 import { EquipmentInput } from './database';
-import { readSpreadsheetRows } from './spreadsheet';
+import { readSpreadsheetRows, ParseProgress } from './spreadsheet';
 
 /**
  * 清单导入解析：
@@ -25,7 +25,7 @@ export interface ParsedImportResult {
   fileName: string;
 }
 
-type ImportField = Exclude<keyof EquipmentInput, 'images'>;
+type ImportField = Exclude<keyof EquipmentInput, 'images' | 'videos'>;
 
 const HEADER_ALIASES: Record<ImportField, string[]> = {
   seq: ['序号', '序列号', 'seq'],
@@ -174,6 +174,7 @@ async function readFileBase64(uri: string, fileName: string): Promise<string> {
 export async function parseImportFile(
   uri: string,
   fileName: string,
+  onProgress?: (p: ParseProgress) => void,
 ): Promise<ParsedImportResult> {
   if (Platform.OS === 'web') {
     // Web 端通过 File 读取
@@ -181,7 +182,7 @@ export async function parseImportFile(
   }
 
   const base64 = await readFileBase64(uri, fileName);
-  const { rawHeaders, dataRows } = await readSpreadsheetRows(base64, fileName);
+  const { rawHeaders, dataRows } = await readSpreadsheetRows(base64, fileName, onProgress);
 
   const items = mapRows(dataRows, rawHeaders);
   const hasCodeHeader = rawHeaders.some((h) => matchField(h) === 'code');
@@ -320,13 +321,14 @@ function matchFieldMpr(header: string): keyof MprImportRow | null {
 export async function parseMprImportFile(
   uri: string,
   fileName: string,
+  onProgress?: (p: ParseProgress) => void,
 ): Promise<ParsedMprImportResult> {
   if (Platform.OS === 'web') {
     throw new Error('Web 端导入暂不支持，请在手机端使用');
   }
 
   const base64 = await readFileBase64(uri, fileName);
-  const { rawHeaders, dataRows } = await readSpreadsheetRows(base64, fileName);
+  const { rawHeaders, dataRows } = await readSpreadsheetRows(base64, fileName, onProgress);
 
   const items = mapRowsMpr(dataRows, rawHeaders);
   const hasCodeHeader = rawHeaders.some((h) => matchFieldMpr(h) === 'code');
