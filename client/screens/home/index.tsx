@@ -266,7 +266,7 @@ export default function HomePage() {
           <SearchField value={keyword} onChange={setKeyword}>
             <SearchField.Group>
               <SearchField.SearchIcon />
-              <SearchField.Input placeholder="搜索编码 / 名称 / 位置 / 备注（支持 * 通配符）" />
+              <SearchField.Input placeholder="搜索编码 / 名称 / 位置 / 备注（支持 * ? 通配符）" />
               <SearchField.ClearButton />
             </SearchField.Group>
           </SearchField>
