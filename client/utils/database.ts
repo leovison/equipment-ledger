@@ -310,11 +310,16 @@ export interface ImportProgress {
  * - 预载已有编码集合到内存，替代逐条 SELECT 去重
  * - 序号基于 MAX(seq) 本地递增，替代逐条 MAX 查询
  * - onProgress 回调每块触发，供界面展示进度
- * 编码为空时自动生成唯一编码；编码已存在则更新该记录（空字段保留原值）。
+ * 编码为空时自动生成唯一编码；编码已存在则更新该记录。
+ * mode='overwrite'：清单中非空字段覆盖原值，空字段保留原值；
+ * mode='append'：清单中非空字段追加到原值（原值有数据时换行合并，原值为空时直接写入），空字段保留原值。
  */
+export type ImportUpdateMode = 'append' | 'overwrite';
+
 export async function importEquipmentBatch(
   items: EquipmentInput[],
   onProgress?: (progress: ImportProgress) => void,
+  mode: ImportUpdateMode = 'overwrite',
 ): Promise<{ added: number; updated: number; skipped: number }> {
   const database = getDb();
   let added = 0;
@@ -362,28 +367,53 @@ export async function importEquipmentBatch(
           } while (existingCodes.has(code));
         }
         if (existingCodes.has(code)) {
-          // 更新：空字段保留原值，仅覆盖非空字段
-          await database.runAsync(
-            `UPDATE equipment SET
-               name = CASE WHEN TRIM(?) = '' THEN name ELSE ? END,
-               body_location = CASE WHEN TRIM(?) = '' THEN body_location ELSE ? END,
-               operator_location = CASE WHEN TRIM(?) = '' THEN operator_location ELSE ? END,
-               power_location = CASE WHEN TRIM(?) = '' THEN power_location ELSE ? END,
-               gas_location = CASE WHEN TRIM(?) = '' THEN gas_location ELSE ? END,
-               level = CASE WHEN TRIM(?) = '' THEN level ELSE ? END,
-               remark = CASE WHEN TRIM(?) = '' THEN remark ELSE ? END,
-               updated_at = ?
-             WHERE code = ?`,
-            item.name?.trim() ?? '', item.name?.trim() ?? '',
-            item.body_location?.trim() ?? '', item.body_location?.trim() ?? '',
-            item.operator_location?.trim() ?? '', item.operator_location?.trim() ?? '',
-            item.power_location?.trim() ?? '', item.power_location?.trim() ?? '',
-            item.gas_location?.trim() ?? '', item.gas_location?.trim() ?? '',
-            item.level?.trim() ?? '', item.level?.trim() ?? '',
-            item.remark?.trim() ?? '', item.remark?.trim() ?? '',
-            now,
-            code,
-          );
+          // 更新：overwrite 覆盖非空字段（空字段保留原值）；append 换行合并到原值
+          const v = (s: string | undefined) => s?.trim() ?? '';
+          if (mode === 'append') {
+            await database.runAsync(
+              `UPDATE equipment SET
+                 name = CASE WHEN TRIM(?) = '' THEN name WHEN name IS NULL OR TRIM(name) = '' THEN ? ELSE name || char(10) || ? END,
+                 body_location = CASE WHEN TRIM(?) = '' THEN body_location WHEN body_location IS NULL OR TRIM(body_location) = '' THEN ? ELSE body_location || char(10) || ? END,
+                 operator_location = CASE WHEN TRIM(?) = '' THEN operator_location WHEN operator_location IS NULL OR TRIM(operator_location) = '' THEN ? ELSE operator_location || char(10) || ? END,
+                 power_location = CASE WHEN TRIM(?) = '' THEN power_location WHEN power_location IS NULL OR TRIM(power_location) = '' THEN ? ELSE power_location || char(10) || ? END,
+                 gas_location = CASE WHEN TRIM(?) = '' THEN gas_location WHEN gas_location IS NULL OR TRIM(gas_location) = '' THEN ? ELSE gas_location || char(10) || ? END,
+                 level = CASE WHEN TRIM(?) = '' THEN level WHEN level IS NULL OR TRIM(level) = '' THEN ? ELSE level || char(10) || ? END,
+                 remark = CASE WHEN TRIM(?) = '' THEN remark WHEN remark IS NULL OR TRIM(remark) = '' THEN ? ELSE remark || char(10) || ? END,
+                 updated_at = ?
+               WHERE code = ?`,
+              v(item.name), v(item.name), v(item.name),
+              v(item.body_location), v(item.body_location), v(item.body_location),
+              v(item.operator_location), v(item.operator_location), v(item.operator_location),
+              v(item.power_location), v(item.power_location), v(item.power_location),
+              v(item.gas_location), v(item.gas_location), v(item.gas_location),
+              v(item.level), v(item.level), v(item.level),
+              v(item.remark), v(item.remark), v(item.remark),
+              now,
+              code,
+            );
+          } else {
+            await database.runAsync(
+              `UPDATE equipment SET
+                 name = CASE WHEN TRIM(?) = '' THEN name ELSE ? END,
+                 body_location = CASE WHEN TRIM(?) = '' THEN body_location ELSE ? END,
+                 operator_location = CASE WHEN TRIM(?) = '' THEN operator_location ELSE ? END,
+                 power_location = CASE WHEN TRIM(?) = '' THEN power_location ELSE ? END,
+                 gas_location = CASE WHEN TRIM(?) = '' THEN gas_location ELSE ? END,
+                 level = CASE WHEN TRIM(?) = '' THEN level ELSE ? END,
+                 remark = CASE WHEN TRIM(?) = '' THEN remark ELSE ? END,
+                 updated_at = ?
+               WHERE code = ?`,
+              v(item.name), v(item.name),
+              v(item.body_location), v(item.body_location),
+              v(item.operator_location), v(item.operator_location),
+              v(item.power_location), v(item.power_location),
+              v(item.gas_location), v(item.gas_location),
+              v(item.level), v(item.level),
+              v(item.remark), v(item.remark),
+              now,
+              code,
+            );
+          }
           updated += 1;
         } else {
           // 本批内重复的新编码：跳过后续行（首条已由页面 UI 选择保留）

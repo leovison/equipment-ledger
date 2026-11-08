@@ -18,7 +18,7 @@ import {
   DuplicateGroup,
 } from '@/utils/import';
 import { ParseProgress } from '@/utils/spreadsheet';
-import { importEquipmentBatch, EquipmentInput } from '@/utils/database';
+import { importEquipmentBatch, EquipmentInput, ImportUpdateMode } from '@/utils/database';
 import { importMprBatch, MprInput } from '@/utils/mpr-database';
 import { useSafeRouter, useSafeSearchParams } from '@/hooks/useSafeRouter';
 
@@ -73,6 +73,8 @@ export default function ImportPage() {
   // 重复编码分组与每组保留的行下标（code → 保留行在 items 中的下标）
   const [dupeGroups, setDupeGroups] = useState<DuplicateGroup<ImportItem>[] | null>(null);
   const [keptIdx, setKeptIdx] = useState<Record<string, number>>({});
+  // 更新模式：overwrite=覆盖更新（默认，保持原有行为）；append=增量更新（原值基础上换行合并）
+  const [importMode, setImportMode] = useState<ImportUpdateMode>('overwrite');
 
   /** 执行导入（items 为最终写入数据库的清单） */
   const runImport = useCallback(
@@ -83,11 +85,12 @@ export default function ImportPage() {
         const onProgress = (p: { processed: number; total: number }) =>
           setProgress({ phase: 'importing', processed: p.processed, total: p.total });
         const result = isMpr
-          ? await importMprBatch(items as MprInput[], onProgress)
-          : await importEquipmentBatch(items as EquipmentInput[], onProgress);
+          ? await importMprBatch(items as MprInput[], onProgress, importMode)
+          : await importEquipmentBatch(items as EquipmentInput[], onProgress, importMode);
         Toast.show({
           type: 'success',
           text1: `导入完成：新增 ${result.added}，更新 ${result.updated}，跳过 ${result.skipped}`,
+          text2: importMode === 'append' ? '已按增量更新合并' : '已按覆盖更新写入',
           position: 'bottom',
         });
         setParsed(null);
@@ -104,7 +107,7 @@ export default function ImportPage() {
         setImporting(false);
       }
     },
-    [isMpr, router],
+    [isMpr, router, importMode],
   );
 
   /** 选择文件并解析 */
@@ -225,8 +228,48 @@ export default function ImportPage() {
               : '支持 Excel（.xlsx / .xls）或 CSV 文件。表头只需包含“编码”列（必填），其他字段（名称、位置、分级、备注）有则导入，缺少不影响，多余列自动忽略。'}
           </Text>
           <Text className="text-muted text-xs leading-5 mt-2">
-            相同编码的记录会更新为清单内容；新编码自动新增；清单内重复编码可选择保留哪一条。
+            相同编码的记录按下方选择的更新模式处理；新编码自动新增；清单内重复编码可选择保留哪一条。
           </Text>
+
+          {/* 更新模式选择 */}
+          <View className="mt-4">
+            <Text className="text-foreground font-semibold text-sm mb-2">更新模式</Text>
+            <Pressable
+              className={`flex-row items-start rounded-lg border px-3 py-2.5 mb-2 ${importMode === 'append' ? 'border-accent bg-accent/10' : 'border-separator bg-background'}`}
+              onPress={() => setImportMode('append')}
+            >
+              <Ionicons
+                name={importMode === 'append' ? 'radio-button-on' : 'radio-button-off'}
+                size={18}
+                color={importMode === 'append' ? '#2F6FED' : '#94A3B8'}
+                style={{ marginTop: 2, marginRight: 8 }}
+              />
+              <View className="flex-1">
+                <Text className={`text-foreground text-sm ${importMode === 'append' ? 'font-semibold' : ''}`}>增量更新</Text>
+                <Text className="text-muted text-xs mt-0.5 leading-4">
+                  原字段有数据时保留原数据，新增信息换行添加在原数据之后；原字段无数据时直接添加。
+                </Text>
+              </View>
+            </Pressable>
+            <Pressable
+              className={`flex-row items-start rounded-lg border px-3 py-2.5 ${importMode === 'overwrite' ? 'border-accent bg-accent/10' : 'border-separator bg-background'}`}
+              onPress={() => setImportMode('overwrite')}
+            >
+              <Ionicons
+                name={importMode === 'overwrite' ? 'radio-button-on' : 'radio-button-off'}
+                size={18}
+                color={importMode === 'overwrite' ? '#2F6FED' : '#94A3B8'}
+                style={{ marginTop: 2, marginRight: 8 }}
+              />
+              <View className="flex-1">
+                <Text className={`text-foreground text-sm ${importMode === 'overwrite' ? 'font-semibold' : ''}`}>覆盖更新</Text>
+                <Text className="text-muted text-xs mt-0.5 leading-4">
+                  清单中存在的字段直接用新数据覆盖；清单中缺失的字段保留原数据。
+                </Text>
+              </View>
+            </Pressable>
+          </View>
+
           <Button
             size="md"
             className="mt-4"

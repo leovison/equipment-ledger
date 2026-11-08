@@ -9,9 +9,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Screen } from '@/components/Screen';
 import { NUCLEAR_BLUE } from '@/components/NuclearHeader';
 import { Button, Chip, SearchField } from '@/heroui';
-import { Equipment, queryEquipment, getAllLevels } from '@/utils/database';
+import { Equipment, queryEquipment } from '@/utils/database';
 import { matchesKeyword } from '@/utils/search';
-import { exportTableToExcel, shareFile, makeExportFileName } from '@/utils/export';
+import { exportTableToCsv, shareFile, makeExportFileName } from '@/utils/export';
 import { useSafeRouter } from '@/hooks/useSafeRouter';
 const LEVEL_COLORS: Record<string, string> = {
   'Ⅰ': '#C0392B',
@@ -153,8 +153,12 @@ export default function HomePage() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [keyword, setKeyword] = useState('');
-  const [levelFilter, setLevelFilter] = useState('');
+  const [codeFilter, setCodeFilter] = useState('');
   const [exporting, setExporting] = useState(false);
+  const [exportProgress, setExportProgress] = useState<{ processed: number; total: number } | null>(null);
+
+  // 编码首位数字标签（固定 0/1/2/9，对应核电设备编码体系）
+  const CODE_TABS = ['0', '1', '2', '9'] as const;
 
   const load = useCallback(async () => {
     const list = await queryEquipment();
@@ -168,19 +172,20 @@ export default function HomePage() {
     }, [load]),
   );
 
-  const levels = useMemo(() => getAllLevels(items), [items]);
-
   const filtered = useMemo(() => {
     const kw = keyword.trim();
     return items.filter((item) => {
-      if (levelFilter && item.level?.trim() !== levelFilter) return false;
+      if (codeFilter) {
+        const first = item.code?.trim().charAt(0) ?? '';
+        if (first !== codeFilter) return false;
+      }
       if (!kw) return true;
       return matchesKeyword(
         [item.code, item.name, item.remark, item.body_location, item.operator_location, item.power_location, item.gas_location],
         kw,
       );
     });
-  }, [items, keyword, levelFilter]);
+  }, [items, keyword, codeFilter]);
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -195,7 +200,7 @@ export default function HomePage() {
       return;
     }
     setExporting(true);
-    Toast.show({ type: 'info', text1: `正在生成 Excel（${filtered.length} 条）…`, position: 'bottom' });
+    setExportProgress({ processed: 0, total: filtered.length });
     try {
       const headers = ['序号', '编码', '名称', '本体位置', '操作机构位置', '供电位置', '气源位置', '分级', '备注'];
       const rows = filtered.map((item) => [
@@ -209,17 +214,24 @@ export default function HomePage() {
         item.level ?? '',
         item.remark ?? '',
       ]);
-      const uri = await exportTableToExcel({
-        sheetName: 'EQS设备台账',
+      const uri = await exportTableToCsv({
         headers,
         rows,
-        fileName: makeExportFileName('EQS设备台账'),
+        fileName: makeExportFileName('EQS设备台账', 'csv'),
+        onProgress: (p) => setExportProgress(p),
       });
-      await shareFile(uri);
+      await shareFile(uri, 'text/csv', '导出 CSV');
+      Toast.show({
+        type: 'success',
+        text1: `导出成功：共 ${filtered.length} 条数据`,
+        text2: '已通过系统分享保存为 CSV 文件',
+        position: 'bottom',
+      });
     } catch (e) {
       Toast.show({ type: 'error', text1: '导出失败', text2: e instanceof Error ? e.message : '未知错误', position: 'bottom' });
     } finally {
       setExporting(false);
+      setExportProgress(null);
     }
   }, [filtered, exporting]);
 
@@ -261,8 +273,8 @@ export default function HomePage() {
         </View>
       </View>
 
-      {/* 分级筛选 */}
-      {levels.length > 0 ? (
+      {/* 编码首位数字筛选：0 / 1 / 2 / 9 */}
+      <View>
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -270,25 +282,38 @@ export default function HomePage() {
           contentContainerStyle={{ gap: 8 }}
         >
           <Chip
-            variant={levelFilter === '' ? 'primary' : 'soft'}
-            onPress={() => setLevelFilter('')}
+            variant={codeFilter === '' ? 'primary' : 'soft'}
+            onPress={() => setCodeFilter('')}
           >
             <Chip.Label>全部</Chip.Label>
           </Chip>
-          {levels.map((lv) => (
+          {CODE_TABS.map((d) => (
             <Chip
-              key={lv}
-              variant={levelFilter === lv ? 'primary' : 'soft'}
-              onPress={() => setLevelFilter(levelFilter === lv ? '' : lv)}
+              key={d}
+              variant={codeFilter === d ? 'primary' : 'soft'}
+              onPress={() => setCodeFilter(codeFilter === d ? '' : d)}
             >
-              <Chip.Label>{lv}</Chip.Label>
+              <Chip.Label>{d}</Chip.Label>
             </Chip>
           ))}
         </ScrollView>
-      ) : null}
+      </View>
 
       {/* 统计 */}
       <View className="px-4 pt-3 pb-1">
+        {exporting && exportProgress ? (
+          <View className="mb-1.5">
+            <View className="h-1.5 rounded-full bg-background-tertiary overflow-hidden">
+              <View
+                className="h-full rounded-full bg-accent"
+                style={{ width: `${exportProgress.total > 0 ? Math.min(100, (exportProgress.processed / exportProgress.total) * 100) : 0}%` }}
+              />
+            </View>
+            <Text className="text-muted text-xs mt-1.5">
+              正在导出…（{Math.min(exportProgress.processed, exportProgress.total)} / {exportProgress.total} 条）
+            </Text>
+          </View>
+        ) : null}
         <Text className="text-muted text-xs">
           {loading ? '加载中…' : `共 ${filtered.length} 条记录`}
         </Text>
@@ -311,14 +336,14 @@ export default function HomePage() {
           <View className="items-center py-20 px-8">
             <Ionicons name="albums-outline" size={56} color="#C3CBD9" />
             <Text className="text-foreground font-medium mt-4 text-base">
-              {keyword || levelFilter ? '没有匹配的记录' : '暂无设备数据'}
+              {keyword || codeFilter ? '没有匹配的记录' : '暂无设备数据'}
             </Text>
             <Text className="text-muted text-sm mt-1 text-center">
-              {keyword || levelFilter
+              {keyword || codeFilter
                 ? '请调整搜索关键词或筛选条件'
                 : '点击右上角 + 新增，或导入设备清单'}
             </Text>
-            {!keyword && !levelFilter ? (
+            {!keyword && !codeFilter ? (
               <View className="flex-row gap-3 mt-5">
                 <Button size="md" onPress={() => router.push('/edit')}>
                   <Button.Label>新增设备</Button.Label>

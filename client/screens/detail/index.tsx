@@ -156,23 +156,14 @@ function EquipmentDetail({ id }: { id: number }) {
 
       <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 120 }}>
         <View className="bg-surface rounded-xl border border-separator p-4 mb-4">
-          <View className="flex-row items-center gap-3">
-            <View className="bg-accent-soft rounded-lg px-3 py-1.5 items-center">
-              <Text className="text-accent font-bold text-lg">{item.seq}</Text>
-              <Text className="text-accent/70 text-[10px]">序号</Text>
-            </View>
-            <View className="flex-1">
-              <Text className="text-foreground text-lg font-bold">{item.name || '未命名设备'}</Text>
-              {item.code?.trim() ? (
-                <Text className="text-muted text-sm mt-0.5">编码：{item.code.trim()}</Text>
-              ) : null}
-            </View>
-            {item.level?.trim() ? (
-              <View className="bg-accent-soft rounded-md px-2.5 py-1">
-                <Text className="text-accent font-semibold text-sm">分级 {item.level.trim()}</Text>
-              </View>
-            ) : null}
-          </View>
+          <Text className="text-foreground font-semibold mb-1">基本信息</Text>
+          <DetailRow label="序号" value={String(item.seq ?? '')} />
+          <DetailRow label="编码" value={item.code} />
+          <DetailRow label="名称" value={item.name} />
+          <DetailRow label="分级" value={item.level} />
+          {!item.code?.trim() && !item.name?.trim() && !item.level?.trim() ? (
+            <Text className="text-muted text-sm py-1.5">未填写基本信息</Text>
+          ) : null}
         </View>
 
         <View className="bg-surface rounded-xl border border-separator p-4 mb-4">
@@ -272,31 +263,21 @@ function MprDetail({ id }: { id: number }) {
 
       <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 120 }}>
         <View className="bg-surface rounded-xl border border-separator p-4 mb-4">
-          <View className="flex-row items-center gap-3">
-            <View className="bg-accent-soft rounded-lg px-3 py-1.5 items-center">
-              <Text className="text-accent font-bold text-lg">{item.seq}</Text>
-              <Text className="text-accent/70 text-[10px]">序号</Text>
-            </View>
-            <View className="flex-1">
-              <Text className="text-foreground text-lg font-bold">{item.name || '未命名记录'}</Text>
-              {item.code?.trim() ? (
-                <Text className="text-muted text-sm mt-0.5">编码：{item.code.trim()}</Text>
-              ) : null}
-            </View>
-            {item.alarm?.trim() ? (
-              <View className="bg-red-500/10 rounded-md px-2.5 py-1">
-                <Text className="text-red-600 font-semibold text-sm">报警</Text>
-              </View>
-            ) : null}
-          </View>
+          <Text className="text-foreground font-semibold mb-1">基本信息</Text>
+          <DetailRow label="序号" value={String(item.seq ?? '')} />
+          <DetailRow label="编码" value={item.code} />
+          <DetailRow label="名称" value={item.name} />
+          <DetailRow label="报警" value={item.alarm} />
+          {!item.code?.trim() && !item.name?.trim() && !item.alarm?.trim() ? (
+            <Text className="text-muted text-sm py-1.5">未填写基本信息</Text>
+          ) : null}
         </View>
 
         <View className="bg-surface rounded-xl border border-separator p-4 mb-4">
           <Text className="text-foreground font-semibold mb-1">参数信息</Text>
           <DetailRow label="范围" value={item.range} />
           <DetailRow label="定值" value={item.set_value} />
-          <DetailRow label="报警" value={item.alarm} />
-          {!item.range?.trim() && !item.set_value?.trim() && !item.alarm?.trim() ? (
+          {!item.range?.trim() && !item.set_value?.trim() ? (
             <Text className="text-muted text-sm py-1.5">未填写参数信息</Text>
           ) : null}
         </View>

@@ -296,11 +296,16 @@ export interface ImportProgress {
  * - 预载已有编码集合到内存，替代逐条 SELECT 去重
  * - 序号基于 MAX(seq) 本地递增，替代逐条 MAX 查询
  * - onProgress 回调每块触发，供界面展示进度
- * 编码为空时自动生成唯一编码；编码已存在则更新该记录（空字段保留原值）。
+ * 编码为空时自动生成唯一编码；编码已存在则更新该记录。
+ * mode='overwrite'：清单中非空字段覆盖原值，空字段保留原值；
+ * mode='append'：清单中非空字段追加到原值（原值有数据时换行合并，原值为空时直接写入），空字段保留原值。
  */
+export type ImportUpdateMode = 'append' | 'overwrite';
+
 export async function importMprBatch(
   items: MprInput[],
   onProgress?: (progress: ImportProgress) => void,
+  mode: ImportUpdateMode = 'overwrite',
 ): Promise<{ added: number; updated: number; skipped: number }> {
   const database = getMprDb();
   let added = 0;
@@ -348,24 +353,45 @@ export async function importMprBatch(
           } while (existingCodes.has(code));
         }
         if (existingCodes.has(code)) {
-          // 更新：空字段保留原值，仅覆盖非空字段
-          await database.runAsync(
-            `UPDATE mpr SET
-               name = CASE WHEN TRIM(?) = '' THEN name ELSE ? END,
-               range = CASE WHEN TRIM(?) = '' THEN range ELSE ? END,
-               set_value = CASE WHEN TRIM(?) = '' THEN set_value ELSE ? END,
-               alarm = CASE WHEN TRIM(?) = '' THEN alarm ELSE ? END,
-               remark = CASE WHEN TRIM(?) = '' THEN remark ELSE ? END,
-               updated_at = ?
-             WHERE code = ?`,
-            item.name?.trim() ?? '', item.name?.trim() ?? '',
-            item.range?.trim() ?? '', item.range?.trim() ?? '',
-            item.set_value?.trim() ?? '', item.set_value?.trim() ?? '',
-            item.alarm?.trim() ?? '', item.alarm?.trim() ?? '',
-            item.remark?.trim() ?? '', item.remark?.trim() ?? '',
-            now,
-            code,
-          );
+          // 更新：overwrite 覆盖非空字段（空字段保留原值）；append 换行合并到原值
+          const v = (s: string | undefined) => s?.trim() ?? '';
+          if (mode === 'append') {
+            await database.runAsync(
+              `UPDATE mpr SET
+                 name = CASE WHEN TRIM(?) = '' THEN name WHEN name IS NULL OR TRIM(name) = '' THEN ? ELSE name || char(10) || ? END,
+                 range = CASE WHEN TRIM(?) = '' THEN range WHEN range IS NULL OR TRIM(range) = '' THEN ? ELSE range || char(10) || ? END,
+                 set_value = CASE WHEN TRIM(?) = '' THEN set_value WHEN set_value IS NULL OR TRIM(set_value) = '' THEN ? ELSE set_value || char(10) || ? END,
+                 alarm = CASE WHEN TRIM(?) = '' THEN alarm WHEN alarm IS NULL OR TRIM(alarm) = '' THEN ? ELSE alarm || char(10) || ? END,
+                 remark = CASE WHEN TRIM(?) = '' THEN remark WHEN remark IS NULL OR TRIM(remark) = '' THEN ? ELSE remark || char(10) || ? END,
+                 updated_at = ?
+               WHERE code = ?`,
+              v(item.name), v(item.name), v(item.name),
+              v(item.range), v(item.range), v(item.range),
+              v(item.set_value), v(item.set_value), v(item.set_value),
+              v(item.alarm), v(item.alarm), v(item.alarm),
+              v(item.remark), v(item.remark), v(item.remark),
+              now,
+              code,
+            );
+          } else {
+            await database.runAsync(
+              `UPDATE mpr SET
+                 name = CASE WHEN TRIM(?) = '' THEN name ELSE ? END,
+                 range = CASE WHEN TRIM(?) = '' THEN range ELSE ? END,
+                 set_value = CASE WHEN TRIM(?) = '' THEN set_value ELSE ? END,
+                 alarm = CASE WHEN TRIM(?) = '' THEN alarm ELSE ? END,
+                 remark = CASE WHEN TRIM(?) = '' THEN remark ELSE ? END,
+                 updated_at = ?
+               WHERE code = ?`,
+              v(item.name), v(item.name),
+              v(item.range), v(item.range),
+              v(item.set_value), v(item.set_value),
+              v(item.alarm), v(item.alarm),
+              v(item.remark), v(item.remark),
+              now,
+              code,
+            );
+          }
           updated += 1;
         } else {
           // 本批内重复的新编码：跳过后续行（首条已由页面 UI 选择保留）

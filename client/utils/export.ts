@@ -110,17 +110,67 @@ export async function exportTableToExcel(options: ExportTableOptions): Promise<s
 }
 
 /** 调起系统分享（微信/邮件/保存到文件等） */
-export async function shareFile(uri: string, mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'): Promise<void> {
+export async function shareFile(
+  uri: string,
+  mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  dialogTitle = '导出文件',
+): Promise<void> {
   if (!(await Sharing.isAvailableAsync())) {
     throw new Error('当前设备不支持系统分享');
   }
-  await Sharing.shareAsync(uri, { mimeType, dialogTitle: '导出 Excel' });
+  await Sharing.shareAsync(uri, { mimeType, dialogTitle });
 }
 
-/** 生成文件名：EQS设备台账_20261107_1930.xlsx */
-export function makeExportFileName(prefix: string): string {
+/** 生成文件名：EQS设备台账_20261107_1930.xlsx（ext 默认 xlsx） */
+export function makeExportFileName(prefix: string, ext = 'xlsx'): string {
   const d = new Date();
   const pad = (n: number) => String(n).padStart(2, '0');
   const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}`;
-  return `${prefix}_${stamp}.xlsx`;
+  return `${prefix}_${stamp}.${ext}`;
+}
+
+export interface CsvExportOptions {
+  headers: string[];
+  rows: (string | number)[][];
+  fileName: string;
+  /** 每处理一批行回调一次（用于界面展示导出进度） */
+  onProgress?: (p: { processed: number; total: number }) => void;
+}
+
+/** CSV 单元格转义：含逗号/引号/换行时用双引号包裹，内部引号翻倍 */
+function csvCell(value: string | number): string {
+  const s = String(value ?? '');
+  if (/[",\r\n]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+/**
+ * 导出表格为 .csv（UTF-8 带 BOM，Excel/WPS 直接打开中文不乱码）。
+ * 线性拼接并按行回调进度，返回保存后的文件 uri。
+ */
+export async function exportTableToCsv(options: CsvExportOptions): Promise<string> {
+  const { headers, rows, fileName, onProgress } = options;
+  const total = rows.length;
+  const lines: string[] = [];
+  lines.push(headers.map(csvCell).join(','));
+  for (let i = 0; i < total; i++) {
+    lines.push(rows[i].map(csvCell).join(','));
+    if ((i + 1) % 5000 === 0) {
+      onProgress?.({ processed: i + 1, total });
+      // 让出事件循环，避免大数据量导出阻塞 UI
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  }
+  onProgress?.({ processed: total, total });
+
+  const content = `\uFEFF${lines.join('\r\n')}`;
+  const dir = `${FileSystem.cacheDirectory}export/`;
+  await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => {
+    // 目录已存在时忽略
+  });
+  const uri = `${dir}${fileName}`;
+  await FileSystem.writeAsStringAsync(uri, content, { encoding: FileSystem.EncodingType.UTF8 });
+  return uri;
 }

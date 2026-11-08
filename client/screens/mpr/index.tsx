@@ -11,7 +11,7 @@ import { NUCLEAR_BLUE } from '@/components/NuclearHeader';
 import { Button, Chip, SearchField } from '@/heroui';
 import { MprRecord, queryMpr } from '@/utils/mpr-database';
 import { matchesKeyword } from '@/utils/search';
-import { exportTableToExcel, shareFile, makeExportFileName } from '@/utils/export';
+import { exportTableToCsv, shareFile, makeExportFileName } from '@/utils/export';
 import { useSafeRouter } from '@/hooks/useSafeRouter';
 
 const ALARM_COLOR = '#D64541';
@@ -141,6 +141,7 @@ export default function MprPage() {
   const [keyword, setKeyword] = useState('');
   const [alarmFilter, setAlarmFilter] = useState<'all' | 'has' | 'none'>('all');
   const [exporting, setExporting] = useState(false);
+  const [exportProgress, setExportProgress] = useState<{ processed: number; total: number } | null>(null);
 
   const load = useCallback(async () => {
     const list = await queryMpr();
@@ -180,7 +181,7 @@ export default function MprPage() {
       return;
     }
     setExporting(true);
-    Toast.show({ type: 'info', text1: `正在生成 Excel（${filtered.length} 条）…`, position: 'bottom' });
+    setExportProgress({ processed: 0, total: filtered.length });
     try {
       const headers = ['序号', '编码', '名称', '范围', '定值', '报警', '备注'];
       const rows = filtered.map((item) => [
@@ -192,17 +193,24 @@ export default function MprPage() {
         item.alarm ?? '',
         item.remark ?? '',
       ]);
-      const uri = await exportTableToExcel({
-        sheetName: 'PMS台账',
+      const uri = await exportTableToCsv({
         headers,
         rows,
-        fileName: makeExportFileName('PMS台账'),
+        fileName: makeExportFileName('PMS台账', 'csv'),
+        onProgress: (p) => setExportProgress(p),
       });
-      await shareFile(uri);
+      await shareFile(uri, 'text/csv', '导出 CSV');
+      Toast.show({
+        type: 'success',
+        text1: `导出成功：共 ${filtered.length} 条数据`,
+        text2: '已通过系统分享保存为 CSV 文件',
+        position: 'bottom',
+      });
     } catch (e) {
       Toast.show({ type: 'error', text1: '导出失败', text2: e instanceof Error ? e.message : '未知错误', position: 'bottom' });
     } finally {
       setExporting(false);
+      setExportProgress(null);
     }
   }, [filtered, exporting]);
 
@@ -266,6 +274,19 @@ export default function MprPage() {
 
       {/* 统计 */}
       <View className="px-4 pt-3 pb-1">
+        {exporting && exportProgress ? (
+          <View className="mb-1.5">
+            <View className="h-1.5 rounded-full bg-background-tertiary overflow-hidden">
+              <View
+                className="h-full rounded-full bg-accent"
+                style={{ width: `${exportProgress.total > 0 ? Math.min(100, (exportProgress.processed / exportProgress.total) * 100) : 0}%` }}
+              />
+            </View>
+            <Text className="text-muted text-xs mt-1.5">
+              正在导出…（{Math.min(exportProgress.processed, exportProgress.total)} / {exportProgress.total} 条）
+            </Text>
+          </View>
+        ) : null}
         <Text className="text-muted text-xs">
           {loading ? '加载中…' : `共 ${filtered.length} 条记录`}
         </Text>
