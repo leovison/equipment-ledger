@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
 import { View, Text, ScrollView, Pressable, Alert } from 'react-native';
-import { Image } from 'expo-image';
 import { Video, ResizeMode } from 'expo-av';
 import { Ionicons } from '@expo/vector-icons';
 import Toast from 'react-native-toast-message';
@@ -8,6 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Screen } from '@/components/Screen';
 import { NuclearHeader } from '@/components/NuclearHeader';
+import { MediaThumb } from '@/components/MediaThumb';
 import { Button } from '@/heroui';
 import { Equipment, getEquipmentById, deleteEquipment } from '@/utils/database';
 import { MprRecord, getMprById, deleteMpr } from '@/utils/mpr-database';
@@ -51,11 +51,7 @@ function DetailImages({
         <View className="flex-row flex-wrap gap-2">
           {images.map((img, i) => (
             <Pressable key={`${i}-${img}`} onPress={() => onOpenAttachment?.(i)} className="active:opacity-80">
-              <Image
-                source={img}
-                className="w-[96px] h-[96px] rounded-lg bg-background-tertiary"
-                contentFit="cover"
-              />
+              <MediaThumb uri={img} className="w-[96px] h-[96px] rounded-lg bg-background-tertiary" />
             </Pressable>
           ))}
         </View>

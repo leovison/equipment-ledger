@@ -157,7 +157,8 @@ export async function queryEquipment(filter?: QueryFilter): Promise<Equipment[]>
   }
 
   const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-  const sql = `SELECT * FROM equipment ${where} ORDER BY seq ASC, id ASC`;
+  // 默认按修改/新增时间由新到旧展示（updated_at 兜底 created_at/id）
+  const sql = `SELECT * FROM equipment ${where} ORDER BY updated_at DESC, created_at DESC, id DESC`;
   const rows = await database.getAllAsync<Record<string, unknown>>(sql, params);
   return rows.map(rowToEquipment);
 }
@@ -493,12 +494,18 @@ export async function persistImage(uri: string): Promise<string> {
   const ext = extMatch ? extMatch[1].toLowerCase() : 'jpg';
   const filename = `${Date.now()}_${Math.floor(Math.random() * 100000)}.${ext}`;
   const target = `${dir}${filename}`;
-  const info = await FileSystem.getInfoAsync(uri);
-  if (!info.exists) {
+  try {
+    const info = await FileSystem.getInfoAsync(uri);
+    if (info.exists) {
+      await FileSystem.copyAsync({ from: uri, to: target });
+      return target;
+    }
+    // content:// 等临时授权 URI：getInfoAsync 可能返回不存在，仍尝试复制到文档目录，避免重启后失效
+    await FileSystem.copyAsync({ from: uri, to: target });
+    return target;
+  } catch {
     return uri;
   }
-  await FileSystem.copyAsync({ from: uri, to: target });
-  return target;
 }
 
 /**
@@ -528,10 +535,16 @@ export async function persistVideo(uri: string): Promise<string> {
   const ext = extMatch ? extMatch[1].toLowerCase() : 'mp4';
   const filename = `${Date.now()}_${Math.floor(Math.random() * 100000)}.${ext}`;
   const target = `${dir}${filename}`;
-  const info = await FileSystem.getInfoAsync(uri);
-  if (!info.exists) {
+  try {
+    const info = await FileSystem.getInfoAsync(uri);
+    if (info.exists) {
+      await FileSystem.copyAsync({ from: uri, to: target });
+      return target;
+    }
+    // content:// 等临时授权 URI：仍尝试复制到文档目录，避免重启后失效
+    await FileSystem.copyAsync({ from: uri, to: target });
+    return target;
+  } catch {
     return uri;
   }
-  await FileSystem.copyAsync({ from: uri, to: target });
-  return target;
 }

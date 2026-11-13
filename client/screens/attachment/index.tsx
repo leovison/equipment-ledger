@@ -11,6 +11,52 @@ import { useSafeRouter, useSafeSearchParams } from '@/hooks/useSafeRouter';
 import { AttachmentItem } from '@/utils/attachment';
 
 /**
+ * 单个附件查看：图片加载失败显示占位，视频失败提示不可播放
+ */
+function MediaViewer({ attachment }: { attachment: AttachmentItem }) {
+  const [failed, setFailed] = useState(false);
+
+  if (attachment.type === 'video') {
+    if (failed) {
+      return (
+        <View className="flex-1 items-center justify-center">
+          <Ionicons name="videocam-off" size={44} color="#FFFFFF55" />
+          <Text className="text-white/50 text-sm mt-3">视频无法播放</Text>
+        </View>
+      );
+    }
+    return (
+      <Video
+        source={{ uri: attachment.uri }}
+        style={{ flex: 1 }}
+        useNativeControls
+        resizeMode={ResizeMode.CONTAIN}
+        shouldPlay
+        onError={() => setFailed(true)}
+      />
+    );
+  }
+
+  if (failed) {
+    return (
+      <View className="flex-1 items-center justify-center">
+        <Ionicons name="image-outline" size={48} color="#FFFFFF55" />
+        <Text className="text-white/50 text-sm mt-3">图片无法加载</Text>
+      </View>
+    );
+  }
+
+  return (
+    <Image
+      source={{ uri: attachment.uri }}
+      style={{ flex: 1 }}
+      contentFit="contain"
+      onError={() => setFailed(true)}
+    />
+  );
+}
+
+/**
  * 附件查看页：全屏展示图片或视频，支持左右切换该记录的全部附件。
  * 参数：{ attachments: AttachmentItem[]; initialIndex: number }
  */
@@ -39,17 +85,8 @@ export default function AttachmentPage() {
             <Ionicons name="image-outline" size={48} color="#FFFFFF55" />
             <Text className="text-white/50 text-sm mt-3">暂无附件</Text>
           </View>
-        ) : current.type === 'video' ? (
-          <Video
-            key={current.uri}
-            source={{ uri: current.uri }}
-            style={{ flex: 1 }}
-            useNativeControls
-            resizeMode={ResizeMode.CONTAIN}
-            shouldPlay
-          />
         ) : (
-          <Image source={current.uri} className="flex-1" contentFit="contain" />
+          <MediaViewer key={`${current.type}-${current.uri}-${index}`} attachment={current} />
         )}
 
         {total > 1 ? (

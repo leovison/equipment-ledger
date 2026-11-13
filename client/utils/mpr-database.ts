@@ -147,7 +147,8 @@ export async function queryMpr(filter?: MprQueryFilter): Promise<MprRecord[]> {
   }
 
   const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-  const sql = `SELECT * FROM mpr ${where} ORDER BY seq ASC, id ASC`;
+  // 默认按修改/新增时间由新到旧展示（updated_at 兜底 created_at/id）
+  const sql = `SELECT * FROM mpr ${where} ORDER BY updated_at DESC, created_at DESC, id DESC`;
   const rows = await database.getAllAsync<Record<string, unknown>>(sql, params);
   return rows.map(rowToMpr);
 }

@@ -1,6 +1,5 @@
 import { useCallback, useMemo, useState } from 'react';
 import { View, Text, FlatList, Pressable, ScrollView, RefreshControl } from 'react-native';
-import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from 'expo-router';
 import Toast from 'react-native-toast-message';
@@ -8,6 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Screen } from '@/components/Screen';
 import { NUCLEAR_BLUE } from '@/components/NuclearHeader';
+import { MediaThumb } from '@/components/MediaThumb';
 import { Button, Chip, SearchField } from '@/heroui';
 import { MprRecord, queryMpr } from '@/utils/mpr-database';
 import { matchesKeyword } from '@/utils/search';
@@ -101,11 +101,7 @@ function MprCard({
             <View className="flex-row gap-1.5 px-1">
               {item.images.slice(0, 4).map((img, i) => (
                 <Pressable key={`${item.id}-${i}`} onPress={() => openAttachment(i)} className="active:opacity-70">
-                  <Image
-                    source={img}
-                    className="w-14 h-14 rounded-lg bg-background-tertiary"
-                    contentFit="cover"
-                  />
+                  <MediaThumb uri={img} className="w-14 h-14 rounded-lg bg-background-tertiary" />
                 </Pressable>
               ))}
               {item.videos.length > 0 ? (
