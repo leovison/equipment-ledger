@@ -1,0 +1,83 @@
+import { useState } from 'react';
+import { View, Text, Pressable } from 'react-native';
+import { Image } from 'expo-image';
+import { Video, ResizeMode } from 'expo-av';
+import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { Screen } from '@/components/Screen';
+import { NuclearHeader } from '@/components/NuclearHeader';
+import { useSafeRouter, useSafeSearchParams } from '@/hooks/useSafeRouter';
+import { AttachmentItem } from '@/utils/attachment';
+
+/**
+ * 附件查看页：全屏展示图片或视频，支持左右切换该记录的全部附件。
+ * 参数：{ attachments: AttachmentItem[]; initialIndex: number }
+ */
+export default function AttachmentPage() {
+  const router = useSafeRouter();
+  const insets = useSafeAreaInsets();
+  const params = useSafeSearchParams<{ attachments?: AttachmentItem[]; initialIndex?: number }>();
+  const attachments = params.attachments ?? [];
+  const total = attachments.length;
+  const [index, setIndex] = useState(() =>
+    Math.max(0, Math.min(params.initialIndex ?? 0, Math.max(0, total - 1))),
+  );
+
+  const current = attachments[index];
+
+  return (
+    <Screen statusBarStyle="light" safeAreaEdges={['left', 'right']}>
+      <NuclearHeader
+        title={total > 0 ? `附件 ${index + 1} / ${total}` : '附件'}
+        onBack={() => router.back()}
+      />
+
+      <View className="flex-1 bg-black">
+        {!current ? (
+          <View className="flex-1 items-center justify-center">
+            <Ionicons name="image-outline" size={48} color="#FFFFFF55" />
+            <Text className="text-white/50 text-sm mt-3">暂无附件</Text>
+          </View>
+        ) : current.type === 'video' ? (
+          <Video
+            key={current.uri}
+            source={{ uri: current.uri }}
+            style={{ flex: 1 }}
+            useNativeControls
+            resizeMode={ResizeMode.CONTAIN}
+            shouldPlay
+          />
+        ) : (
+          <Image source={current.uri} className="flex-1" contentFit="contain" />
+        )}
+
+        {total > 1 ? (
+          <>
+            <Pressable
+              onPress={() => setIndex((i) => Math.max(0, i - 1))}
+              disabled={index === 0}
+              className="absolute left-3 top-1/2 -mt-6 w-11 h-11 rounded-full bg-black/45 items-center justify-center active:opacity-70"
+            >
+              <Ionicons name="chevron-back" size={26} color={index === 0 ? '#666666' : '#FFFFFF'} />
+            </Pressable>
+            <Pressable
+              onPress={() => setIndex((i) => Math.min(total - 1, i + 1))}
+              disabled={index === total - 1}
+              className="absolute right-3 top-1/2 -mt-6 w-11 h-11 rounded-full bg-black/45 items-center justify-center active:opacity-70"
+            >
+              <Ionicons name="chevron-forward" size={26} color={index === total - 1 ? '#666666' : '#FFFFFF'} />
+            </Pressable>
+          </>
+        ) : null}
+      </View>
+
+      <View className="bg-surface border-t border-separator px-4 py-3" style={{ paddingBottom: insets.bottom + 8 }}>
+        <Text className="text-muted text-xs">
+          {current ? (current.type === 'video' ? '视频' : '图片') : ''}
+          {total > 0 ? ` · 共 ${total} 个附件` : ''}
+        </Text>
+      </View>
+    </Screen>
+  );
+}

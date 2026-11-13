@@ -12,6 +12,7 @@ import { Button, Chip, SearchField } from '@/heroui';
 import { Equipment, queryEquipment } from '@/utils/database';
 import { matchesKeyword } from '@/utils/search';
 import { exportTableToCsv, shareFile, makeExportFileName } from '@/utils/export';
+import { buildAttachments, attachmentIndex } from '@/utils/attachment';
 import { useSafeRouter } from '@/hooks/useSafeRouter';
 const LEVEL_COLORS: Record<string, string> = {
   'Ⅰ': '#C0392B',
@@ -48,7 +49,19 @@ function EquipmentCard({
   onPress: () => void;
   onEdit: () => void;
 }) {
+  const router = useSafeRouter();
   const positions = collectPositions(item);
+
+  /** 打开附件查看器：图片下标或视频下标 */
+  const openAttachment = (imgIndex?: number, vidIndex?: number) => {
+    const attachments = buildAttachments(item.images, item.videos);
+    if (attachments.length === 0) return;
+    const initialIndex =
+      vidIndex !== undefined
+        ? attachmentIndex(item.images, vidIndex)
+        : Math.min(imgIndex ?? 0, Math.max(0, attachments.length - 1));
+    router.push('/attachment', { attachments, initialIndex });
+  };
   return (
     <Pressable
       onPress={onPress}
@@ -101,26 +114,31 @@ function EquipmentCard({
           <ScrollView horizontal showsHorizontalScrollIndicator={false} className="mt-2.5 -mx-1">
             <View className="flex-row gap-1.5 px-1">
               {item.images.slice(0, 4).map((img, i) => (
-                <Image
-                  key={`${item.id}-${i}`}
-                  source={img}
-                  className="w-14 h-14 rounded-lg bg-background-tertiary"
-                  contentFit="cover"
-                />
+                <Pressable key={`${item.id}-${i}`} onPress={() => openAttachment(i)} className="active:opacity-70">
+                  <Image
+                    source={img}
+                    className="w-14 h-14 rounded-lg bg-background-tertiary"
+                    contentFit="cover"
+                  />
+                </Pressable>
               ))}
               {item.videos.length > 0 ? (
-                <View className="w-14 h-14 rounded-lg bg-background-tertiary items-center justify-center">
-                  <Ionicons name="videocam" size={22} color={NUCLEAR_BLUE} />
-                </View>
+                <Pressable onPress={() => openAttachment(undefined, 0)} className="active:opacity-70">
+                  <View className="w-14 h-14 rounded-lg bg-background-tertiary items-center justify-center">
+                    <Ionicons name="videocam" size={22} color={NUCLEAR_BLUE} />
+                  </View>
+                </Pressable>
               ) : null}
             </View>
           </ScrollView>
         ) : item.videos.length > 0 ? (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} className="mt-2.5 -mx-1">
             <View className="flex-row gap-1.5 px-1">
-              <View className="w-14 h-14 rounded-lg bg-background-tertiary items-center justify-center">
-                <Ionicons name="videocam" size={22} color={NUCLEAR_BLUE} />
-              </View>
+              <Pressable onPress={() => openAttachment(undefined, 0)} className="active:opacity-70">
+                <View className="w-14 h-14 rounded-lg bg-background-tertiary items-center justify-center">
+                  <Ionicons name="videocam" size={22} color={NUCLEAR_BLUE} />
+                </View>
+              </Pressable>
             </View>
           </ScrollView>
         ) : null}

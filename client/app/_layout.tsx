@@ -27,6 +27,7 @@ export default function RootLayout() {
         <Stack.Screen name="edit" options={{ title: "记录编辑" }} />
         <Stack.Screen name="import" options={{ title: "导入清单" }} />
         <Stack.Screen name="scan" options={{ title: "扫码录入" }} />
+        <Stack.Screen name="attachment" options={{ title: "附件查看" }} />
       </Stack>
       <Toast />
     </Provider>

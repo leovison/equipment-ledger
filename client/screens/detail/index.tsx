@@ -11,6 +11,7 @@ import { NuclearHeader } from '@/components/NuclearHeader';
 import { Button } from '@/heroui';
 import { Equipment, getEquipmentById, deleteEquipment } from '@/utils/database';
 import { MprRecord, getMprById, deleteMpr } from '@/utils/mpr-database';
+import { buildAttachments } from '@/utils/attachment';
 import { useSafeRouter, useSafeSearchParams } from '@/hooks/useSafeRouter';
 
 type RecordType = 'equipment' | 'mpr';
@@ -25,7 +26,17 @@ function DetailRow({ label, value }: { label: string; value: string }) {
   );
 }
 
-function DetailImages({ title, images, onManage }: { title: string; images: string[]; onManage?: () => void }) {
+function DetailImages({
+  title,
+  images,
+  onManage,
+  onOpenAttachment,
+}: {
+  title: string;
+  images: string[];
+  onManage?: () => void;
+  onOpenAttachment?: (imageIndex: number) => void;
+}) {
   return (
     <View className="bg-surface rounded-xl border border-separator p-4 mb-4">
       <View className="flex-row items-center justify-between mb-2">
@@ -39,12 +50,13 @@ function DetailImages({ title, images, onManage }: { title: string; images: stri
       {images.length > 0 ? (
         <View className="flex-row flex-wrap gap-2">
           {images.map((img, i) => (
-            <Image
-              key={`${i}-${img}`}
-              source={img}
-              className="w-[96px] h-[96px] rounded-lg bg-background-tertiary"
-              contentFit="cover"
-            />
+            <Pressable key={`${i}-${img}`} onPress={() => onOpenAttachment?.(i)} className="active:opacity-80">
+              <Image
+                source={img}
+                className="w-[96px] h-[96px] rounded-lg bg-background-tertiary"
+                contentFit="cover"
+              />
+            </Pressable>
           ))}
         </View>
       ) : (
@@ -121,6 +133,18 @@ function EquipmentDetail({ id }: { id: number }) {
     ]);
   }, [item, router]);
 
+  const openAttachment = useCallback(
+    (imageIndex: number) => {
+      const attachments = buildAttachments(item?.images, item?.videos);
+      if (!item || attachments.length === 0) return;
+      router.push('/attachment', {
+        attachments,
+        initialIndex: Math.min(imageIndex, attachments.length - 1),
+      });
+    },
+    [item, router],
+  );
+
   if (loading || !item) {
     return (
       <View className="flex-1 items-center justify-center">
@@ -183,7 +207,7 @@ function EquipmentDetail({ id }: { id: number }) {
           ) : null}
         </View>
 
-        <DetailImages title="图片" images={item.images} onManage={() => router.push('/edit', { id: item.id })} />
+        <DetailImages title="图片" images={item.images} onManage={() => router.push('/edit', { id: item.id })} onOpenAttachment={openAttachment} />
         <DetailVideos title="视频" videos={item.videos} onManage={() => router.push('/edit', { id: item.id })} />
       </ScrollView>
 
@@ -234,6 +258,18 @@ function MprDetail({ id }: { id: number }) {
       },
     ]);
   }, [item, router]);
+
+  const openAttachment = useCallback(
+    (imageIndex: number) => {
+      const attachments = buildAttachments(item?.images, item?.videos);
+      if (!item || attachments.length === 0) return;
+      router.push('/attachment', {
+        attachments,
+        initialIndex: Math.min(imageIndex, attachments.length - 1),
+      });
+    },
+    [item, router],
+  );
 
   if (loading || !item) {
     return (
@@ -290,7 +326,7 @@ function MprDetail({ id }: { id: number }) {
           ) : null}
         </View>
 
-        <DetailImages title="图片" images={item.images} onManage={() => router.push('/edit', { id: item.id, type: 'mpr' })} />
+        <DetailImages title="图片" images={item.images} onManage={() => router.push('/edit', { id: item.id, type: 'mpr' })} onOpenAttachment={openAttachment} />
         <DetailVideos title="视频" videos={item.videos} onManage={() => router.push('/edit', { id: item.id, type: 'mpr' })} />
       </ScrollView>
 
