@@ -2,6 +2,7 @@ import * as SQLite from 'expo-sqlite';
 import * as FileSystem from 'expo-file-system/legacy';
 import { Platform } from 'react-native';
 import { toLikePattern } from './search';
+import { nowMinute } from './datetime';
 
 /**
  * 设备台账数据模型
@@ -93,6 +94,16 @@ function initTables(): void {
     database.execSync("ALTER TABLE equipment ADD COLUMN videos TEXT NOT NULL DEFAULT '[]'");
   } catch {
     // 列已存在时忽略
+  }
+  // 升版增量：存量数据默认修改时间（一次性迁移，用户要求统一赋 2026-11-13 12:00）
+  try {
+    const row = database.getFirstSync<{ user_version: number }>('PRAGMA user_version');
+    if ((row?.user_version ?? 0) < 2) {
+      database.execSync("UPDATE equipment SET updated_at = '2026-11-13T12:00'");
+      database.execSync('PRAGMA user_version = 2');
+    }
+  } catch {
+    // 迁移失败不影响主流程
   }
 }
 
@@ -195,7 +206,7 @@ async function nextSeq(database: SQLite.SQLiteDatabase): Promise<number> {
  */
 export async function createEquipment(input: EquipmentInput): Promise<Equipment> {
   const database = getDb();
-  const now = new Date().toISOString();
+  const now = nowMinute();
   // 序号自动生成，忽略外部传入的 seq
   const seq = await nextSeq(database);
   let code = input.code.trim();
@@ -246,7 +257,7 @@ export async function updateEquipment(id: number, input: Partial<EquipmentInput>
   const current = await getEquipmentById(id);
   if (!current) return null;
 
-  const now = new Date().toISOString();
+  const now = nowMinute();
   // 编码唯一识别：修改编码时校验是否被其他记录占用
   const newCode = input.code?.trim() || current.code;
   if (newCode !== current.code) {
@@ -344,7 +355,7 @@ export async function importEquipmentBatch(
   );
   let nextSeq = Number(maxRow?.m ?? 0);
 
-  const now = new Date().toISOString();
+  const now = nowMinute();
   const CHUNK = 2000;
   const total = items.length;
   let processed = 0;

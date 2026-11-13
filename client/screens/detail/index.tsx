@@ -12,6 +12,7 @@ import { Button } from '@/heroui';
 import { Equipment, getEquipmentById, deleteEquipment } from '@/utils/database';
 import { MprRecord, getMprById, deleteMpr } from '@/utils/mpr-database';
 import { buildAttachments } from '@/utils/attachment';
+import { formatModTime } from '@/utils/datetime';
 import { useSafeRouter, useSafeSearchParams } from '@/hooks/useSafeRouter';
 
 type RecordType = 'equipment' | 'mpr';
@@ -181,6 +182,7 @@ function EquipmentDetail({ id }: { id: number }) {
           <DetailRow label="编码" value={item.code} />
           <DetailRow label="名称" value={item.name} />
           <DetailRow label="分级" value={item.level} />
+          <DetailRow label="修改时间" value={formatModTime(item.updated_at)} />
           {!item.code?.trim() && !item.name?.trim() && !item.level?.trim() ? (
             <Text className="text-muted text-sm py-1.5">未填写基本信息</Text>
           ) : null}
@@ -300,6 +302,7 @@ function MprDetail({ id }: { id: number }) {
           <DetailRow label="编码" value={item.code} />
           <DetailRow label="名称" value={item.name} />
           <DetailRow label="报警" value={item.alarm} />
+          <DetailRow label="修改时间" value={formatModTime(item.updated_at)} />
           {!item.code?.trim() && !item.name?.trim() && !item.alarm?.trim() ? (
             <Text className="text-muted text-sm py-1.5">未填写基本信息</Text>
           ) : null}

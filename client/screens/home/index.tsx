@@ -10,6 +10,7 @@ import { NUCLEAR_BLUE } from '@/components/NuclearHeader';
 import { MediaThumb } from '@/components/MediaThumb';
 import { Button, Chip, SearchField } from '@/heroui';
 import { Equipment, queryEquipment } from '@/utils/database';
+import { formatModTime } from '@/utils/datetime';
 import { matchesKeyword } from '@/utils/search';
 import { exportTableToCsv, shareFile, makeExportFileName } from '@/utils/export';
 import { buildAttachments, attachmentIndex } from '@/utils/attachment';
@@ -109,6 +110,12 @@ function EquipmentCard({
             备注：{item.remark.trim()}
           </Text>
         ) : null}
+
+        <View className="mt-2">
+          <Text className="text-muted text-xs">
+            修改时间：{formatModTime(item.updated_at)}
+          </Text>
+        </View>
 
         {item.images.length > 0 ? (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} className="mt-2.5 -mx-1">

@@ -1,12 +1,12 @@
 import { useState } from 'react';
-import { View, Text, Pressable } from 'react-native';
-import { Image } from 'expo-image';
+import { View, Text, Pressable, Image as RNImage } from 'react-native';
 import { Video, ResizeMode } from 'expo-av';
 import { Ionicons } from '@expo/vector-icons';
+import * as Sharing from 'expo-sharing';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Screen } from '@/components/Screen';
-import { NuclearHeader } from '@/components/NuclearHeader';
+import { NuclearHeader, NUCLEAR_BLUE } from '@/components/NuclearHeader';
 import { useSafeRouter, useSafeSearchParams } from '@/hooks/useSafeRouter';
 import { AttachmentItem } from '@/utils/attachment';
 
@@ -47,13 +47,29 @@ function MediaViewer({ attachment }: { attachment: AttachmentItem }) {
   }
 
   return (
-    <Image
+    <RNImage
       source={{ uri: attachment.uri }}
-      style={{ flex: 1 }}
-      contentFit="contain"
+      style={{ flex: 1, width: '100%', height: '100%' }}
+      resizeMode="contain"
       onError={() => setFailed(true)}
     />
   );
+}
+
+/** 用系统看图/视频软件打开当前附件 */
+async function openWithSystemApp(uri: string, type: 'image' | 'video') {
+  try {
+    if (!(await Sharing.isAvailableAsync())) {
+      return false;
+    }
+    await Sharing.shareAsync(uri, {
+      mimeType: type === 'video' ? 'video/*' : 'image/*',
+      dialogTitle: type === 'video' ? '打开视频' : '打开图片',
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -110,10 +126,21 @@ export default function AttachmentPage() {
       </View>
 
       <View className="bg-surface border-t border-separator px-4 py-3" style={{ paddingBottom: insets.bottom + 8 }}>
-        <Text className="text-muted text-xs">
-          {current ? (current.type === 'video' ? '视频' : '图片') : ''}
-          {total > 0 ? ` · 共 ${total} 个附件` : ''}
-        </Text>
+        <View className="flex-row items-center justify-between">
+          <Text className="text-muted text-xs">
+            {current ? (current.type === 'video' ? '视频' : '图片') : ''}
+            {total > 0 ? ` · 共 ${total} 个附件` : ''}
+          </Text>
+          {current ? (
+            <Pressable
+              onPress={() => openWithSystemApp(current.uri, current.type)}
+              className="flex-row items-center gap-1 bg-accent-soft rounded-full px-3 py-1.5 active:opacity-70"
+            >
+              <Ionicons name="share-outline" size={15} color={NUCLEAR_BLUE} />
+              <Text className="text-accent text-xs">用其他应用打开</Text>
+            </Pressable>
+          ) : null}
+        </View>
       </View>
     </Screen>
   );
