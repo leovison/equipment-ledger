@@ -15,3 +15,6 @@ node-compile-cache/
 .preview
 node_modules
 *.apk
+
+.env
+client/android/
