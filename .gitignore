@@ -10,3 +10,6 @@ ios/
 logs/
 .env
 .DS_Store
+node_modules
+client/node_modules
+server/node_modules
