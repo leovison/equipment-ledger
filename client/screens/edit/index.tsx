@@ -1,0 +1,596 @@
+/**
+ * 修改管理页
+ * - 展示当前电压等级全部设备（按柜号排序）
+ * - 新增设备：编码/名称/类型/电压等级/上游/柜号/位置
+ * - 编辑设备：允许修改任何信息，保存前弹出确认框
+ * - 删除设备：须从下游逐级往上删除，不能直接删除仍有下游的设备
+ */
+import React, { useCallback, useMemo, useState } from 'react';
+import {
+  View,
+  Text,
+  StyleSheet,
+  Pressable,
+  ScrollView,
+  TextInput,
+  Alert,
+  Modal,
+  KeyboardAvoidingView,
+  Platform,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useFocusEffect } from 'expo-router';
+import { Screen } from '../../components/Screen';
+import { useSafeRouter, useSafeSearchParams } from '../../hooks/useSafeRouter';
+import { loadAppData, saveAppData } from '../../lib/electrical/storage';
+import { sortByCabinet, canDeleteDevice, computeEnergized } from '../../lib/electrical/topology';
+import {
+  DEVICE_TYPE_NAMES,
+  type AppData,
+  type DeviceType,
+  type ElectricalDevice,
+  type VoltageLevel,
+} from '../../lib/electrical/types';
+
+const VOLTAGE_LEVELS: VoltageLevel[] = ['10kV', '400V'];
+const DEVICE_TYPES: DeviceType[] = ['busbar', 'switch', 'transformer', 'load'];
+
+interface FormState {
+  code: string;
+  name: string;
+  type: DeviceType;
+  voltageLevel: VoltageLevel;
+  upstreamCodes: string;
+  cabinetNo: string;
+  position: string;
+}
+
+function emptyForm(level: VoltageLevel): FormState {
+  return {
+    code: '',
+    name: '',
+    type: 'busbar',
+    voltageLevel: level,
+    upstreamCodes: '',
+    cabinetNo: '',
+    position: '',
+  };
+}
+
+function formFromDevice(d: ElectricalDevice): FormState {
+  return {
+    code: d.code,
+    name: d.name,
+    type: d.type,
+    voltageLevel: d.voltageLevel,
+    upstreamCodes: d.upstreamCodes.join(';'),
+    cabinetNo: d.cabinetNo ?? '',
+    position: d.position ?? '',
+  };
+}
+
+export default function EditScreen() {
+  const router = useSafeRouter();
+  const insets = useSafeAreaInsets();
+  const params = useSafeSearchParams<{ level?: VoltageLevel }>();
+  const initialLevel: VoltageLevel =
+    params.level === '400V' ? '400V' : '10kV';
+
+  const [data, setData] = useState<AppData | null>(null);
+  const [level, setLevel] = useState<VoltageLevel>(initialLevel);
+  const [modalVisible, setModalVisible] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [form, setForm] = useState<FormState>(emptyForm(initialLevel));
+
+  const load = useCallback(async () => {
+    const d = await loadAppData();
+    setData(d);
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      void load();
+    }, [load]),
+  );
+
+  const levelDevices = useMemo(() => {
+    if (!data) return [];
+    return sortByCabinet(data.devices.filter((d) => d.voltageLevel === level));
+  }, [data, level]);
+
+  const allCodes = useMemo(() => {
+    if (!data) return [];
+    return data.devices.map((d) => d.code);
+  }, [data]);
+
+  const energized = useMemo(() => {
+    if (!data) return new Map<string, boolean>();
+    return computeEnergized(data.devices);
+  }, [data]);
+
+  const openAdd = useCallback(() => {
+    setEditingId(null);
+    setForm(emptyForm(level));
+    setModalVisible(true);
+  }, [level]);
+
+  const openEdit = useCallback(
+    (device: ElectricalDevice) => {
+      setEditingId(device.id);
+      setForm(formFromDevice(device));
+      setModalVisible(true);
+    },
+    [],
+  );
+
+  const validateForm = useCallback((): string | null => {
+    if (!form.code.trim()) return '请填写设备编码';
+    if (!form.name.trim()) return '请填写设备名称';
+    if (!data) return null;
+    const dup = data.devices.some(
+      (d) =>
+        d.code.trim().toLowerCase() === form.code.trim().toLowerCase() &&
+        d.id !== editingId,
+    );
+    if (dup) return `编码 "${form.code.trim()}" 已存在，请更换`;
+    // 上游编码校验：不能引用自身
+    const ups = form.upstreamCodes
+      .split(/[;；,，|/]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (ups.some((u) => u.toLowerCase() === form.code.trim().toLowerCase())) {
+      return '上游编码不能包含设备自身';
+    }
+    return null;
+  }, [data, editingId, form]);
+
+  const handleSave = useCallback(() => {
+    if (!data) return;
+    const err = validateForm();
+    if (err) {
+      Alert.alert('信息不完整', err);
+      return;
+    }
+    const ups = form.upstreamCodes
+      .split(/[;；,，|/]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const code = form.code.trim();
+    const isEditing = editingId !== null;
+    let nextDevices: ElectricalDevice[];
+    if (isEditing) {
+      const old = data.devices.find((d) => d.id === editingId);
+      nextDevices = data.devices.map((d) => {
+        if (d.id !== editingId) return d;
+        return {
+          ...d,
+          code,
+          name: form.name.trim(),
+          type: form.type,
+          voltageLevel: form.voltageLevel,
+          upstreamCodes: ups,
+          cabinetNo: form.cabinetNo.trim() || undefined,
+          position: form.position.trim() || undefined,
+        } as ElectricalDevice;
+      });
+      // 若编码被修改，更新所有下游设备的 upstreamCodes 引用
+      if (old && old.code !== code) {
+        nextDevices = nextDevices.map((d) => {
+          if (d.id === editingId) return d;
+          return {
+            ...d,
+            upstreamCodes: d.upstreamCodes.map((u) =>
+              u === old.code ? code : u,
+            ),
+          };
+        });
+      }
+    } else {
+      const newDevice: ElectricalDevice = {
+        id: `dev_${code}_${Date.now()}`,
+        code,
+        name: form.name.trim(),
+        type: form.type,
+        voltageLevel: form.voltageLevel,
+        upstreamCodes: ups,
+        cabinetNo: form.cabinetNo.trim() || undefined,
+        position: form.position.trim() || undefined,
+        switchedOn: true,
+        x: defaultX(form.type, data.devices.filter((d) => d.voltageLevel === form.voltageLevel && d.type === form.type).length),
+        y: defaultY(form.type),
+      };
+      nextDevices = [...data.devices, newDevice];
+    }
+    const nextData: AppData = { devices: nextDevices, updatedAt: new Date().toISOString() };
+    Alert.alert(
+      isEditing ? '确认修改' : '确认新增',
+      isEditing
+        ? `将保存对设备 "${code}" 的以下修改：\n名称：${form.name.trim()}\n类型：${DEVICE_TYPE_NAMES[form.type]}\n电压等级：${form.voltageLevel}\n上游：${ups.length > 0 ? ups.join('、') : '无（电源）'}\n柜号：${form.cabinetNo.trim() || '—'}\n位置：${form.position.trim() || '—'}`
+        : `将新增设备：\n编码：${code}\n名称：${form.name.trim()}\n类型：${DEVICE_TYPE_NAMES[form.type]}\n电压等级：${form.voltageLevel}\n上游：${ups.length > 0 ? ups.join('、') : '无（电源）'}`,
+      [
+        { text: '取消', style: 'cancel' },
+        {
+          text: '确认',
+          onPress: async () => {
+            setData(nextData);
+            setModalVisible(false);
+            await saveAppData(nextData);
+            Alert.alert('已保存', isEditing ? `设备 "${code}" 修改已保存。` : `设备 "${code}" 已新增。`);
+          },
+        },
+      ],
+    );
+  }, [data, form, editingId, validateForm]);
+
+  const handleDelete = useCallback(
+    (device: ElectricalDevice) => {
+      if (!data) return;
+      const { ok, downstream } = canDeleteDevice(device, data.devices);
+      if (!ok) {
+        Alert.alert(
+          '无法删除',
+          `设备 "${device.code}" 仍有 ${downstream.length} 个下游设备引用它：\n${downstream
+            .map((d) => `${d.code}（${d.name}）`)
+            .join('\n')}\n\n请先从下游逐级往上删除，不能直接删除上游设备。`,
+        );
+        return;
+      }
+      Alert.alert(
+        '确认删除',
+        `将删除设备 "${device.code}"（${device.name}）？\n删除后不可恢复。`,
+        [
+          { text: '取消', style: 'cancel' },
+          {
+            text: '删除',
+            style: 'destructive',
+            onPress: async () => {
+              const nextDevices = data.devices.filter((d) => d.id !== device.id);
+              const nextData: AppData = { devices: nextDevices, updatedAt: new Date().toISOString() };
+              setData(nextData);
+              await saveAppData(nextData);
+              Alert.alert('已删除', `设备 "${device.code}" 已删除。`);
+            },
+          },
+        ],
+      );
+    },
+    [data],
+  );
+
+  const setFormField = useCallback(<K extends keyof FormState>(key: K, value: FormState[K]) => {
+    setForm((prev) => ({ ...prev, [key]: value }));
+  }, []);
+
+  return (
+    <Screen statusBarStyle="dark" safeAreaEdges={['left', 'right', 'bottom']}>
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        <ScrollView
+          contentContainerStyle={[styles.content, { paddingTop: insets.top + 10, paddingBottom: insets.bottom + 24 }]}
+          keyboardShouldPersistTaps="handled"
+        >
+          <View style={styles.header}>
+            <Pressable style={styles.backButton} onPress={() => router.back()}>
+              <Text style={styles.backButtonText}>‹ 返回</Text>
+            </Pressable>
+            <Text style={styles.headerTitle}>修改台账</Text>
+            <Pressable style={styles.addBtn} onPress={openAdd}>
+              <Text style={styles.addBtnText}>＋ 新增</Text>
+            </Pressable>
+          </View>
+
+          {/* 电压等级切换 */}
+          <View style={styles.tabs}>
+            {VOLTAGE_LEVELS.map((lv) => (
+              <Pressable
+                key={lv}
+                style={[styles.tab, level === lv && styles.tabActive]}
+                onPress={() => setLevel(lv)}
+              >
+                <Text style={[styles.tabText, level === lv && styles.tabTextActive]}>{lv}</Text>
+              </Pressable>
+            ))}
+          </View>
+
+          <View style={styles.listHeader}>
+            <Text style={styles.listTitle}>{level} 设备（共 {levelDevices.length} 台）</Text>
+          </View>
+
+          {levelDevices.length === 0 ? (
+            <View style={styles.emptyCard}>
+              <Text style={styles.emptyText}>当前电压等级暂无设备，点击右上角「＋ 新增」添加</Text>
+            </View>
+          ) : (
+            levelDevices.map((d) => {
+              const on = energized.get(d.id) === true;
+              return (
+                <View key={d.id} style={styles.deviceCard}>
+                  <View style={styles.deviceMain}>
+                    <View style={[styles.deviceDot, { backgroundColor: on ? '#D32F2F' : '#43A047' }]} />
+                    <View style={{ flex: 1 }}>
+                      <View style={styles.deviceTitleRow}>
+                        <Text style={styles.deviceCode}>{d.code}</Text>
+                        <View style={styles.deviceTypeTag}>
+                          <Text style={styles.deviceTypeText}>{DEVICE_TYPE_NAMES[d.type]}</Text>
+                        </View>
+                      </View>
+                      <Text style={styles.deviceName}>{d.name}</Text>
+                      <Text style={styles.deviceMeta}>
+                        {d.voltageLevel} ｜ 柜号：{d.cabinetNo ?? '—'} ｜ 位置：{d.position ?? '—'} ｜ 上游：{d.upstreamCodes.length > 0 ? d.upstreamCodes.join('、') : '无（电源）'}
+                      </Text>
+                    </View>
+                  </View>
+                  <View style={styles.deviceActions}>
+                    <Pressable style={[styles.deviceBtn, styles.deviceBtnEdit]} onPress={() => openEdit(d)}>
+                      <Text style={styles.deviceBtnText}>修改</Text>
+                    </Pressable>
+                    <Pressable style={[styles.deviceBtn, styles.deviceBtnDel]} onPress={() => handleDelete(d)}>
+                      <Text style={[styles.deviceBtnText, styles.deviceBtnTextDel]}>删除</Text>
+                    </Pressable>
+                  </View>
+                </View>
+              );
+            })
+          )}
+
+          <Text style={styles.tip}>
+            删除规则：须从下游逐级往上删除，有下游设备引用时不能直接删除上游设备；修改任何信息保存前都会弹出确认框。
+          </Text>
+        </ScrollView>
+      </KeyboardAvoidingView>
+
+      {/* 新增/编辑弹窗 */}
+      <Modal
+        visible={modalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setModalVisible(false)}
+      >
+        <KeyboardAvoidingView style={styles.modalRoot} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>{editingId ? `修改设备 ${form.code}` : '新增设备'}</Text>
+
+            <Text style={styles.label}>编码 *</Text>
+            <TextInput
+              style={styles.input}
+              value={form.code}
+              onChangeText={(v) => setFormField('code', v)}
+              placeholder="如 108BA / M3 / 编码3"
+              placeholderTextColor="#9FB3C8"
+            />
+
+            <Text style={styles.label}>名称 *</Text>
+            <TextInput
+              style={styles.input}
+              value={form.name}
+              onChangeText={(v) => setFormField('name', v)}
+              placeholder="如 10kV III段母线"
+              placeholderTextColor="#9FB3C8"
+            />
+
+            <Text style={styles.label}>类型 *</Text>
+            <View style={styles.typeRow}>
+              {DEVICE_TYPES.map((t) => (
+                <Pressable
+                  key={t}
+                  style={[styles.typeChip, form.type === t && styles.typeChipActive]}
+                  onPress={() => setFormField('type', t)}
+                >
+                  <Text style={[styles.typeChipText, form.type === t && styles.typeChipTextActive]}>
+                    {DEVICE_TYPE_NAMES[t]}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+
+            <Text style={styles.label}>电压等级 *</Text>
+            <View style={styles.typeRow}>
+              {VOLTAGE_LEVELS.map((lv) => (
+                <Pressable
+                  key={lv}
+                  style={[styles.typeChip, form.voltageLevel === lv && styles.typeChipActive]}
+                  onPress={() => setFormField('voltageLevel', lv)}
+                >
+                  <Text style={[styles.typeChipText, form.voltageLevel === lv && styles.typeChipTextActive]}>
+                    {lv}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+
+            <Text style={styles.label}>上游编码{allCodes.length > 0 ? `（可用：${allCodes.join('、')}）` : ''}</Text>
+            <TextInput
+              style={styles.input}
+              value={form.upstreamCodes}
+              onChangeText={(v) => setFormField('upstreamCodes', v)}
+              placeholder="多个用分号隔开，如 108BB;108EB；留空表示电源"
+              placeholderTextColor="#9FB3C8"
+            />
+
+            <Text style={styles.label}>柜号</Text>
+            <TextInput
+              style={styles.input}
+              value={form.cabinetNo}
+              onChangeText={(v) => setFormField('cabinetNo', v)}
+              placeholder="如 G06"
+              placeholderTextColor="#9FB3C8"
+            />
+
+            <Text style={styles.label}>位置</Text>
+            <TextInput
+              style={styles.input}
+              value={form.position}
+              onChangeText={(v) => setFormField('position', v)}
+              placeholder="如 10kV 开关室"
+              placeholderTextColor="#9FB3C8"
+            />
+
+            <View style={styles.modalActions}>
+              <Pressable style={[styles.modalBtn, styles.modalBtnCancel]} onPress={() => setModalVisible(false)}>
+                <Text style={styles.modalBtnTextCancel}>取消</Text>
+              </Pressable>
+              <Pressable style={[styles.modalBtn, styles.modalBtnOk]} onPress={handleSave}>
+                <Text style={styles.modalBtnTextOk}>{editingId ? '保存修改' : '确认新增'}</Text>
+              </Pressable>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+    </Screen>
+  );
+}
+
+/** 页面聚焦时重新加载数据（代替 useFocusEffect 避免额外依赖） */
+function useFocusEffectShim(load: () => Promise<void>) {
+  const ReactExpo = require('expo-router');
+  const focus = ReactExpo.useFocusEffect;
+  React.useEffect(() => {
+    void load();
+  }, [load, focus]);
+}
+
+function defaultX(type: DeviceType, siblingCount: number): number {
+  // 按该类型已有数量在 8~92 间均布，避免重叠
+  const n = siblingCount + 1;
+  if (n === 1) return 50;
+  return Math.round((8 + (siblingCount * 84) / (n - 1)) * 100) / 100;
+}
+
+function defaultY(type: DeviceType): number {
+  switch (type) {
+    case 'transformer':
+      return 4;
+    case 'busbar':
+      return 16;
+    case 'switch':
+      return 30;
+    case 'load':
+      return 46;
+    default:
+      return 30;
+  }
+}
+
+const styles = StyleSheet.create({
+  content: { paddingHorizontal: 16 },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  backButton: { paddingVertical: 6, paddingRight: 12, width: 60 },
+  backButtonText: { fontSize: 16, color: '#102A43', fontWeight: '700' },
+  headerTitle: { fontSize: 18, fontWeight: '800', color: '#102A43' },
+  addBtn: {
+    backgroundColor: '#102A43',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    width: 80,
+    alignItems: 'center',
+  },
+  addBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
+  tabs: {
+    flexDirection: 'row',
+    backgroundColor: '#E4EAF0',
+    borderRadius: 12,
+    padding: 4,
+    gap: 4,
+    marginBottom: 12,
+  },
+  tab: { flex: 1, paddingVertical: 8, borderRadius: 9, alignItems: 'center' },
+  tabActive: { backgroundColor: '#FFFFFF', shadowColor: '#000', shadowOpacity: 0.08, shadowRadius: 4, elevation: 2 },
+  tabText: { fontSize: 14, fontWeight: '600', color: '#627D98' },
+  tabTextActive: { color: '#102A43', fontWeight: '700' },
+  listHeader: { marginBottom: 8 },
+  listTitle: { fontSize: 15, fontWeight: '700', color: '#102A43' },
+  emptyCard: {
+    backgroundColor: '#F7FAFC',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#E4EAF0',
+    padding: 24,
+    alignItems: 'center',
+  },
+  emptyText: { fontSize: 13, color: '#829AB1' },
+  deviceCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#E4EAF0',
+    padding: 12,
+    marginBottom: 10,
+  },
+  deviceMain: { flexDirection: 'row', alignItems: 'flex-start' },
+  deviceDot: { width: 10, height: 10, borderRadius: 5, marginTop: 5, marginRight: 8 },
+  deviceTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  deviceCode: { fontSize: 15, fontWeight: '800', color: '#102A43' },
+  deviceTypeTag: {
+    backgroundColor: '#E4EAF0',
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  deviceTypeText: { fontSize: 11, color: '#486581' },
+  deviceName: { fontSize: 12, color: '#486581', marginTop: 3 },
+  deviceMeta: { fontSize: 11, color: '#829AB1', marginTop: 4, lineHeight: 15 },
+  deviceActions: { flexDirection: 'row', gap: 8, marginTop: 10 },
+  deviceBtn: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 8,
+    borderRadius: 9,
+    borderWidth: 1,
+  },
+  deviceBtnEdit: { backgroundColor: '#F0F4F8', borderColor: '#BCCCDC' },
+  deviceBtnDel: { backgroundColor: '#FDECEA', borderColor: '#F5B5AC' },
+  deviceBtnText: { fontSize: 13, fontWeight: '700', color: '#334E68' },
+  deviceBtnTextDel: { color: '#C0392B' },
+  tip: { fontSize: 11, color: '#829AB1', lineHeight: 16, marginTop: 14 },
+  modalRoot: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
+    justifyContent: 'flex-end',
+  },
+  modalCard: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    padding: 20,
+    paddingBottom: 32,
+    maxHeight: '92%',
+  },
+  modalTitle: { fontSize: 17, fontWeight: '800', color: '#102A43', marginBottom: 14 },
+  label: { fontSize: 12, fontWeight: '700', color: '#486581', marginTop: 10, marginBottom: 5 },
+  input: {
+    backgroundColor: '#F7FAFC',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#D9E2EC',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 14,
+    color: '#102A43',
+  },
+  typeRow: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
+  typeChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#BCCCDC',
+    backgroundColor: '#F0F4F8',
+  },
+  typeChipActive: { backgroundColor: '#102A43', borderColor: '#102A43' },
+  typeChipText: { fontSize: 13, fontWeight: '600', color: '#334E68' },
+  typeChipTextActive: { color: '#FFFFFF' },
+  modalActions: { flexDirection: 'row', gap: 10, marginTop: 20 },
+  modalBtn: { flex: 1, alignItems: 'center', paddingVertical: 13, borderRadius: 12 },
+  modalBtnCancel: { backgroundColor: '#F0F4F8', borderWidth: 1, borderColor: '#BCCCDC' },
+  modalBtnOk: { backgroundColor: '#102A43' },
+  modalBtnTextCancel: { fontSize: 15, fontWeight: '700', color: '#334E68' },
+  modalBtnTextOk: { fontSize: 15, fontWeight: '800', color: '#FFFFFF' },
+});
