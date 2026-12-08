@@ -33,7 +33,7 @@ import {
 } from '../../lib/electrical/types';
 
 const VOLTAGE_LEVELS: VoltageLevel[] = ['10kV', '400V'];
-const DEVICE_TYPES: DeviceType[] = ['busbar', 'switch', 'transformer', 'load'];
+const DEVICE_TYPES: DeviceType[] = ['busbar', 'switch', 'doubleSwitch', 'transformer', 'load'];
 
 interface FormState {
   code: string;
@@ -82,6 +82,9 @@ export default function EditScreen() {
   const [modalVisible, setModalVisible] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<FormState>(emptyForm(initialLevel));
+  const [pickerVisible, setPickerVisible] = useState(false);
+  const [pickerIndex, setPickerIndex] = useState(0);
+  const [pickerQuery, setPickerQuery] = useState('');
 
   const load = useCallback(async () => {
     const d = await loadAppData();
@@ -285,6 +288,27 @@ export default function EditScreen() {
     });
   }, []);
 
+  /** 打开上游设备选择弹窗 */
+  const openPicker = useCallback((index: number) => {
+    setPickerIndex(index);
+    setPickerQuery('');
+    setPickerVisible(true);
+  }, []);
+
+  /** 上游候选设备：全部现有设备（排除自身），按编码/名称模糊搜索 */
+  const pickerCandidates = useMemo(() => {
+    if (!data) return [];
+    const q = pickerQuery.trim().toLowerCase();
+    const self = form.code.trim().toLowerCase();
+    return data.devices
+      .filter((d) => {
+        if (self && d.code.toLowerCase() === self) return false;
+        if (!q) return true;
+        return d.code.toLowerCase().includes(q) || d.name.toLowerCase().includes(q);
+      })
+      .sort((a, b) => a.code.localeCompare(b.code, 'zh-Hans-CN'));
+  }, [data, pickerQuery, form.code]);
+
   return (
     <Screen statusBarStyle="dark" safeAreaEdges={['left', 'right', 'bottom']}>
       <KeyboardAvoidingView
@@ -424,10 +448,8 @@ export default function EditScreen() {
               ))}
             </View>
 
-            <Text style={styles.label}>
-              上游供电设备{allCodes.length > 0 ? `（可用：${allCodes.join('、')}）` : ''}
-            </Text>
-            <Text style={styles.labelHint}>默认一个上游，可点击下方「＋ 添加上游」增加多个；留空表示电源</Text>
+            <Text style={styles.label}>上游供电设备{allCodes.length > 0 ? `（共 ${allCodes.length} 台可选）` : ''}</Text>
+            <Text style={styles.labelHint}>点击「选择」可从现有设备中搜索选取；也可直接输入编码；留空表示电源</Text>
             {form.upstreamCodes.map((up, idx) => (
               <View key={idx} style={styles.upstreamRow}>
                 <TextInput
@@ -437,6 +459,9 @@ export default function EditScreen() {
                   placeholder={`上游 ${idx + 1}，如 108BB`}
                   placeholderTextColor="#9FB3C8"
                 />
+                <Pressable style={styles.upstreamPickBtn} onPress={() => openPicker(idx)}>
+                  <Text style={styles.upstreamPickText}>选择</Text>
+                </Pressable>
                 {form.upstreamCodes.length > 1 && (
                   <Pressable
                     style={styles.upstreamRemoveBtn}
@@ -480,6 +505,58 @@ export default function EditScreen() {
           </View>
         </KeyboardAvoidingView>
       </Modal>
+
+      {/* 上游设备选择弹窗：搜索现有设备，点击选择填入上游 */}
+      <Modal
+        visible={pickerVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPickerVisible(false)}
+      >
+        <View style={styles.pickerRoot}>
+          <View style={styles.pickerCard}>
+            <View style={styles.pickerHeader}>
+              <Text style={styles.pickerTitle}>选择上游设备（第 {pickerIndex + 1} 行）</Text>
+              <Pressable onPress={() => setPickerVisible(false)} hitSlop={8}>
+                <Text style={styles.pickerClose}>✕</Text>
+              </Pressable>
+            </View>
+            <TextInput
+              style={[styles.input, styles.pickerSearch]}
+              value={pickerQuery}
+              onChangeText={setPickerQuery}
+              placeholder="搜索编码 / 名称"
+              placeholderTextColor="#9FB3C8"
+              autoFocus
+            />
+            <ScrollView style={styles.pickerList} keyboardShouldPersistTaps="handled">
+              {pickerCandidates.length === 0 ? (
+                <Text style={styles.pickerEmpty}>无匹配设备{form.code ? '（或该设备是自身）' : ''}</Text>
+              ) : (
+                pickerCandidates.map((d) => (
+                  <Pressable
+                    key={d.id}
+                    style={styles.pickerItem}
+                    onPress={() => {
+                      updateUpstream(pickerIndex, d.code);
+                      setPickerVisible(false);
+                    }}
+                  >
+                    <View style={styles.pickerItemMain}>
+                      <Text style={styles.pickerItemCode}>{d.code}</Text>
+                      <Text style={styles.pickerItemName} numberOfLines={1}>{d.name}</Text>
+                    </View>
+                    <View style={styles.pickerItemMeta}>
+                      <Text style={styles.pickerItemType}>{DEVICE_TYPE_NAMES[d.type]}</Text>
+                      <Text style={styles.pickerItemLevel}>{d.voltageLevel}</Text>
+                    </View>
+                  </Pressable>
+                ))
+              )}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
     </Screen>
   );
 }
@@ -508,6 +585,8 @@ function defaultY(type: DeviceType): number {
     case 'busbar':
       return 20;
     case 'switch':
+      return 38;
+    case 'doubleSwitch':
       return 38;
     case 'load':
       return 56;
@@ -611,6 +690,17 @@ const styles = StyleSheet.create({
   labelHint: { fontSize: 11, color: '#829AB1', marginBottom: 6 },
   upstreamRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 },
   upstreamInput: { flex: 1 },
+  upstreamPickBtn: {
+    height: 34,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    backgroundColor: '#E3F2FD',
+    borderWidth: 1,
+    borderColor: '#90CAF9',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  upstreamPickText: { fontSize: 13, color: '#1565C0', fontWeight: '700' },
   upstreamRemoveBtn: {
     width: 34,
     height: 34,
@@ -660,4 +750,51 @@ const styles = StyleSheet.create({
   modalBtnOk: { backgroundColor: '#102A43' },
   modalBtnTextCancel: { fontSize: 15, fontWeight: '700', color: '#334E68' },
   modalBtnTextOk: { fontSize: 15, fontWeight: '800', color: '#FFFFFF' },
+  pickerRoot: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
+    justifyContent: 'center',
+    padding: 20,
+  },
+  pickerCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 16,
+    maxHeight: '78%',
+  },
+  pickerHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 10,
+  },
+  pickerTitle: { fontSize: 16, fontWeight: '800', color: '#102A43' },
+  pickerClose: { fontSize: 16, color: '#627D98', fontWeight: '700', padding: 2 },
+  pickerSearch: { marginBottom: 10 },
+  pickerList: { flexGrow: 0 },
+  pickerEmpty: { textAlign: 'center', color: '#829AB1', fontSize: 13, paddingVertical: 24 },
+  pickerItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 11,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#EEF3F8',
+  },
+  pickerItemMain: { flex: 1, paddingRight: 10 },
+  pickerItemCode: { fontSize: 14, fontWeight: '800', color: '#102A43' },
+  pickerItemName: { fontSize: 12, color: '#486581', marginTop: 2 },
+  pickerItemMeta: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  pickerItemType: {
+    fontSize: 11,
+    color: '#334E68',
+    backgroundColor: '#E4EAF0',
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    overflow: 'hidden',
+  },
+  pickerItemLevel: { fontSize: 11, color: '#829AB1' },
 });

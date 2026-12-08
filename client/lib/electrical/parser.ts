@@ -92,6 +92,7 @@ function detectColumns(header: string[]): ColumnKey[] | null {
 export function parseType(raw: string): DeviceType | null {
   const v = raw.trim().toLowerCase();
   if (/^busbar$|母线|母排/.test(v)) return 'busbar';
+  if (/^doubleswitch$|^double$|^ds$|双切|双投|双掷|转换开关/.test(v)) return 'doubleSwitch';
   if (/^switch$|开关|断路器|刀闸|隔离开关/.test(v)) return 'switch';
   if (/^transformer$|^trans$|变压器|变电/.test(v)) return 'transformer';
   if (/^load$|负荷|负载|电机|电动机|用电设备/.test(v)) return 'load';
@@ -206,6 +207,7 @@ const LAYER_Y: Record<DeviceType, number> = {
   transformer: 4,
   busbar: 20,
   switch: 38,
+  doubleSwitch: 38,
   load: 56,
 };
 

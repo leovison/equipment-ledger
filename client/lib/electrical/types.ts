@@ -6,12 +6,13 @@
 export type VoltageLevel = '10kV' | '400V';
 
 /** 设备类型 */
-export type DeviceType = 'busbar' | 'switch' | 'transformer' | 'load';
+export type DeviceType = 'busbar' | 'switch' | 'doubleSwitch' | 'transformer' | 'load';
 
 /** 设备类型中文名 */
 export const DEVICE_TYPE_NAMES: Record<DeviceType, string> = {
   busbar: '母线',
   switch: '开关',
+  doubleSwitch: '双切开关',
   transformer: '变压器',
   load: '负荷',
 };

@@ -234,8 +234,11 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
   const renderLabel = (d: ElectricalDevice, x: number, y: number) => {
     // 第一行（y 较小，即拓扑深度 0）标签放下方空白处，其余行放上方
     const above = d.y > 10;
-    const codeY = above ? y - 16 : y + 24;
-    const nameY = above ? y - 30 : y + 38;
+    // 开关（垂直上下两端接线）与双切开关（上方触点1/2、下方触点3）图符较高，
+    // 标签再上移一层，避免遮住接线端
+    const isTall = d.type === 'switch' || d.type === 'doubleSwitch';
+    const codeY = above ? y - (isTall ? 28 : 16) : y + (isTall ? 30 : 24);
+    const nameY = above ? y - (isTall ? 42 : 30) : y + (isTall ? 44 : 38);
     const codeW = textWidth(d.code, 11) + 8;
     const nameW = textWidth(d.name, 9) + 8;
     // 保持底板完整落在画布内：靠左/靠右时整体平移
@@ -265,6 +268,9 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
     }
     if (d.type === 'switch') {
       return <Rect x={x - 22} y={y - 16} width={44} height={32} rx={6} fill="transparent" />;
+    }
+    if (d.type === 'doubleSwitch') {
+      return <Rect x={x - 22} y={y - 20} width={44} height={40} rx={8} fill="transparent" />;
     }
     if (d.type === 'transformer') {
       return <Rect x={x - 18} y={y - 24} width={36} height={48} rx={8} fill="transparent" />;
@@ -303,12 +309,27 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
                   彻底避免多条线重合到一块 */}
               {edges.map(({ from, to, idx, cnt }) => {
                 const on = isOn(to);
-                // 同父多子：连线起点在父图符底部按序错开，避免起点段完全重合
-                const startOffset = cnt > 1 ? (idx - (cnt - 1) / 2) * 8 : 0;
-                const x1 = px(from.x) + startOffset;
-                const y1 = py(from.y) + 8;
+                // 上游端：普通设备从图符底部按序错开引出；
+                // 开关为垂直上下两端接线，从下端（底部）引出；
+                // 双切开关作为上游时，下游连线分别接到触点1（左）/触点2（右），
+                // 下游多于 2 个时在触点1~触点2 之间按比例插值，避免重叠
+                let x1: number;
+                let y1: number;
+                if (from.type === 'doubleSwitch') {
+                  const tapX = cnt > 1 ? -9 + (idx / (cnt - 1)) * 18 : 0;
+                  x1 = px(from.x) + tapX;
+                  y1 = py(from.y) - 16;
+                } else {
+                  const startOffset = cnt > 1 ? (idx - (cnt - 1) / 2) * 8 : 0;
+                  x1 = px(from.x) + startOffset;
+                  y1 = py(from.y) + (from.type === 'switch' ? 14 : 8);
+                }
+                // 下游端：开关接上端（顶部）；双切开关接触点3（底部）
                 const x2 = px(to.x);
-                const y2 = py(to.y) - 10;
+                const y2 =
+                  to.type === 'doubleSwitch'
+                    ? py(to.y) + 16
+                    : py(to.y) - (to.type === 'switch' ? 14 : 10);
                 const sameX = Math.abs(x1 - x2) < 4;
                 let points: string;
                 if (sameX) {
@@ -361,24 +382,55 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
                       </G>
                     );
                   case 'switch':
-                    // 电气标准刀闸开关符号：两端接线触点 + 中间可开合斜线（合=竖直，分=倾斜）
+                    // 国标刀闸开关符号（图1 形式）：上下游分别接开关两端——
+                    // 上端垂直导线+叉形静触点，下端垂直导线，中间斜向动臂（合=竖直，分=倾斜）
                     return (
                       <G key={d.id}>
                         <G onPress={() => onDevicePress(d)}>
                           {hitArea(d, x, y)}
-                          <Line x1={x - 14} y1={y} x2={x - 5} y2={y} stroke={color} strokeWidth={2.5} />
-                          <Line x1={x + 5} y1={y} x2={x + 14} y2={y} stroke={color} strokeWidth={2.5} />
-                          <Circle cx={x - 5} cy={y} r={2.2} fill={color} />
-                          <Circle cx={x + 5} cy={y} r={2.2} fill={color} />
+                          {/* 上端导线（上游接线端） */}
+                          <Line x1={x} y1={y - 14} x2={x} y2={y - 9} stroke={color} strokeWidth={2.5} />
+                          {/* 叉形静触点 */}
+                          <Line x1={x - 3.5} y1={y - 12.5} x2={x + 3.5} y2={y - 5.5} stroke={color} strokeWidth={2.2} />
+                          <Line x1={x - 3.5} y1={y - 5.5} x2={x + 3.5} y2={y - 12.5} stroke={color} strokeWidth={2.2} />
+                          {/* 动臂：从下端导线顶部向上（合闸竖直接通，分闸向左上倾斜断开） */}
                           <Line
-                            x1={x - 5}
-                            y1={y}
-                            x2={x + 5}
-                            y2={on ? y : y - 7}
+                            x1={x}
+                            y1={y + 6}
+                            x2={on ? x : x - 6}
+                            y2={y - 7}
                             stroke={color}
                             strokeWidth={2.5}
                             strokeLinecap="round"
                           />
+                          {/* 下端导线（下游接线端） */}
+                          <Line x1={x} y1={y + 6} x2={x} y2={y + 14} stroke={color} strokeWidth={2.5} />
+                        </G>
+                        {renderLabel(d, x, y)}
+                      </G>
+                    );
+                  case 'doubleSwitch':
+                    // 双切开关（单刀双掷，图2 形式）：上方从左到右为触点1、触点2，下方为触点3（公共端）。
+                    // 上游接触点3，下游分别接触点1/触点2；图形：上方两条垂直引线+横杠静触点+顶部圆点，
+                    // 底部公共端基座+触点3 垂直引线，中间 V 形动臂从公共端分叉指向两个静触点。
+                    return (
+                      <G key={d.id}>
+                        <G onPress={() => onDevicePress(d)}>
+                          {hitArea(d, x, y)}
+                          {/* 触点1（左上）：垂直引线 + 静触点横杠 + 顶部接线圆点 */}
+                          <Line x1={x - 9} y1={y - 16} x2={x - 9} y2={y - 7} stroke={color} strokeWidth={2.5} />
+                          <Line x1={x - 13} y1={y - 7} x2={x - 5} y2={y - 7} stroke={color} strokeWidth={2.5} />
+                          <Circle cx={x - 9} cy={y - 16} r={2.2} fill={color} />
+                          {/* 触点2（右上）：垂直引线 + 静触点横杠 + 顶部接线圆点 */}
+                          <Line x1={x + 9} y1={y - 16} x2={x + 9} y2={y - 7} stroke={color} strokeWidth={2.5} />
+                          <Line x1={x + 5} y1={y - 7} x2={x + 13} y2={y - 7} stroke={color} strokeWidth={2.5} />
+                          <Circle cx={x + 9} cy={y - 16} r={2.2} fill={color} />
+                          {/* V 形动臂：从底部公共端分叉指向触点1/触点2 */}
+                          <Line x1={x} y1={y + 5} x2={x - 9} y2={y - 5} stroke={color} strokeWidth={2.5} strokeLinecap="round" />
+                          <Line x1={x} y1={y + 5} x2={x + 9} y2={y - 5} stroke={color} strokeWidth={2.5} strokeLinecap="round" />
+                          {/* 底部公共端基座 + 触点3 引线（下游/上游接线端） */}
+                          <Rect x={x - 3.5} y={y + 2} width={7} height={6} rx={1.5} fill={color} />
+                          <Line x1={x} y1={y + 8} x2={x} y2={y + 16} stroke={color} strokeWidth={2.5} />
                         </G>
                         {renderLabel(d, x, y)}
                       </G>
