@@ -16,7 +16,13 @@ import React, { useCallback, useMemo, useState } from 'react';
 import { View, Text, StyleSheet, useWindowDimensions, Pressable } from 'react-native';
 import Svg, { G, Line, Rect, Circle, Polyline, Text as SvgText } from 'react-native-svg';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
-import Animated, { useSharedValue, useAnimatedStyle } from 'react-native-reanimated';
+import Animated, {
+  useSharedValue,
+  useAnimatedStyle,
+  useAnimatedReaction,
+  withTiming,
+  runOnJS,
+} from 'react-native-reanimated';
 import type { ElectricalDevice, VoltageLevel } from '../lib/electrical/types';
 
 const COLOR_ON = '#D32F2F'; // 带电红
@@ -40,6 +46,8 @@ const CANVAS_HEIGHT = 560;
 const TOP_PAD = 28;
 const MIN_SCALE = 1;
 const MAX_SCALE = 4;
+/** 每个设备横向槽位最小像素宽度（设备多时画布自动扩展，避免标签/线条重叠） */
+const SLOT_WIDTH = 108;
 
 /** 估算文本像素宽度（中文按 1em，ASCII 按 0.62em） */
 function textWidth(text: string, fontSize: number): number {
@@ -58,7 +66,15 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
     setContainerWidth(e.nativeEvent.layout.width);
   }, []);
 
-  const width = containerWidth > 0 ? containerWidth : Math.min(windowWidth - 32, 420);
+  const width = useMemo(() => {
+    // 画布自动扩展：按同层最多设备数计算最小宽度，设备多时画布变宽，
+    // 设备少时保持容器宽度，避免所有设备挤在固定宽度内导致标签/线条重叠
+    const countByType: Record<string, number> = {};
+    for (const d of devices) countByType[d.type] = (countByType[d.type] ?? 0) + 1;
+    const maxLayerCount = Math.max(1, ...Object.values(countByType));
+    const base = containerWidth > 0 ? containerWidth : Math.min(windowWidth - 32, 420);
+    return Math.max(base, maxLayerCount * SLOT_WIDTH);
+  }, [containerWidth, windowWidth, devices]);
   const height = CANVAS_HEIGHT;
 
   const px = useCallback(
@@ -70,11 +86,27 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
   const edges = useMemo(() => {
     const byCode = new Map<string, ElectricalDevice>();
     for (const d of devices) byCode.set(d.code, d);
-    const list: { from: ElectricalDevice; to: ElectricalDevice }[] = [];
+    const list: { from: ElectricalDevice; to: ElectricalDevice; idx: number; cnt: number }[] = [];
+    const fromCount = new Map<string, number>();
     for (const d of devices) {
       for (const up of d.upstreamCodes) {
         const from = byCode.get(up);
-        if (from) list.push({ from, to: d });
+        if (from) {
+          const key = from.id;
+          fromCount.set(key, (fromCount.get(key) ?? 0) + 1);
+        }
+      }
+    }
+    const fromIdx = new Map<string, number>();
+    for (const d of devices) {
+      for (const up of d.upstreamCodes) {
+        const from = byCode.get(up);
+        if (from) {
+          const key = from.id;
+          const idx = fromIdx.get(key) ?? 0;
+          fromIdx.set(key, idx + 1);
+          list.push({ from, to: d, idx, cnt: fromCount.get(key) ?? 1 });
+        }
       }
     }
     return list;
@@ -92,17 +124,24 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
   const ty = useSharedValue(0);
   const savedTx = useSharedValue(0);
   const savedTy = useSharedValue(0);
+  /** 缩放按钮是否显示（1=显示，0=透明隐藏） */
+  const zoomVisible = useSharedValue(0);
+  const [zoomActive, setZoomActive] = useState(false);
 
   const pinch = useMemo(
     () =>
       Gesture.Pinch()
+        .onStart(() => {
+          zoomVisible.value = 1;
+          runOnJS(setZoomActive)(true);
+        })
         .onUpdate((e) => {
           scale.value = Math.min(MAX_SCALE, Math.max(MIN_SCALE, savedScale.value * e.scale));
         })
         .onEnd(() => {
           savedScale.value = scale.value;
         }),
-    [scale, savedScale],
+    [scale, savedScale, zoomVisible],
   );
 
   const pan = useMemo(
@@ -130,15 +169,36 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
     ],
   }));
 
+  /** 缩放按钮透明度：有缩放操作时显示，复位后恢复透明 */
+  const zoomControlsStyle = useAnimatedStyle(() => ({
+    opacity: withTiming(zoomVisible.value, { duration: 200 }),
+  }));
+
+  /** 当缩放复位回 1 时隐藏按钮 */
+  useAnimatedReaction(
+    () => scale.value,
+    (cur) => {
+      if (cur === 1) {
+        zoomVisible.value = 0;
+        runOnJS(setZoomActive)(false);
+      }
+    },
+    [scale, zoomVisible],
+  );
+
   const zoomIn = useCallback(() => {
+    zoomVisible.value = 1;
+    runOnJS(setZoomActive)(true);
     scale.value = Math.min(MAX_SCALE, Math.round(scale.value * 1.25 * 100) / 100);
     savedScale.value = scale.value;
-  }, [scale, savedScale]);
+  }, [scale, savedScale, zoomVisible]);
 
   const zoomOut = useCallback(() => {
+    zoomVisible.value = 1;
+    runOnJS(setZoomActive)(true);
     scale.value = Math.max(MIN_SCALE, Math.round((scale.value / 1.25) * 100) / 100);
     savedScale.value = scale.value;
-  }, [scale, savedScale]);
+  }, [scale, savedScale, zoomVisible]);
 
   const zoomReset = useCallback(() => {
     scale.value = 1;
@@ -147,7 +207,9 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
     ty.value = 0;
     savedTx.value = 0;
     savedTy.value = 0;
-  }, [scale, savedScale, tx, ty, savedTx, savedTy]);
+    zoomVisible.value = 0;
+    runOnJS(setZoomActive)(false);
+  }, [scale, savedScale, tx, ty, savedTx, savedTy, zoomVisible]);
 
   if (devices.length === 0) {
     return (
@@ -226,8 +288,8 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
         <GestureDetector gesture={composed}>
           <Animated.View style={[styles.canvasInner, canvasStyle]}>
             <Svg width={width} height={height}>
-              {/* 连线（上游 → 下游）：优先竖直布置，竖直无法排布时使用直角折线 */}
-              {edges.map(({ from, to }) => {
+              {/* 连线（上游 → 下游）：优先竖直布置，竖直无法排布时使用直角折线；同上游多条连线水平段错开防重叠 */}
+              {edges.map(({ from, to, idx, cnt }) => {
                 const on = isOn(to);
                 const x1 = px(from.x);
                 const y1 = py(from.y) + 8;
@@ -239,8 +301,11 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
                   // 同一列：直接竖直连线
                   points = `${x1},${y1} ${x2},${y2}`;
                 } else {
-                  // 不同列：直角折线（先竖直 → 水平 → 再竖直）
-                  const midY = (y1 + y2) / 2;
+                  // 不同列：直角折线（先竖直 → 水平 → 再竖直）。
+                  // 同一上游多条连线时，水平段按序错开，避免线条重合到一块
+                  const baseMid = (y1 + y2) / 2;
+                  const spread = cnt > 1 ? 7 : 0;
+                  const midY = baseMid + (idx - (cnt - 1) / 2) * spread;
                   points = `${x1},${y1} ${x1},${midY} ${x2},${midY} ${x2},${y2}`;
                 }
                 return (
@@ -342,8 +407,11 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
           </Animated.View>
         </GestureDetector>
 
-        {/* 缩放控制按钮（类似地图软件） */}
-        <View style={styles.zoomControls}>
+        {/* 缩放控制按钮（类似地图软件）：平时透明隐藏，发生缩放操作后显示 */}
+        <Animated.View
+          style={[styles.zoomControls, zoomControlsStyle]}
+          pointerEvents={zoomActive ? 'auto' : 'none'}
+        >
           <Pressable style={styles.zoomBtn} onPress={zoomIn}>
             <Text style={styles.zoomBtnText}>＋</Text>
           </Pressable>
@@ -353,7 +421,7 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
           <Pressable style={styles.zoomBtn} onPress={zoomReset}>
             <Text style={styles.zoomBtnText}>复位</Text>
           </Pressable>
-        </View>
+        </Animated.View>
       </View>
     </View>
   );

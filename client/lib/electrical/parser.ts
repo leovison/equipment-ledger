@@ -204,9 +204,9 @@ export function parseImportText(text: string): ParseResult {
 
 const LAYER_Y: Record<DeviceType, number> = {
   transformer: 4,
-  busbar: 16,
-  switch: 30,
-  load: 46,
+  busbar: 20,
+  switch: 38,
+  load: 56,
 };
 
 /** 布局横坐标边界（百分比） */

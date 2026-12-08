@@ -501,17 +501,18 @@ function defaultX(type: DeviceType, siblingCount: number): number {
 }
 
 function defaultY(type: DeviceType): number {
+  // 与拓扑布局 parser.autoLayout 的 LAYER_Y 保持一致
   switch (type) {
     case 'transformer':
       return 4;
     case 'busbar':
-      return 16;
+      return 20;
     case 'switch':
-      return 30;
+      return 38;
     case 'load':
-      return 46;
+      return 56;
     default:
-      return 30;
+      return 38;
   }
 }
 
