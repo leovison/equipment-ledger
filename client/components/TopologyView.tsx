@@ -48,6 +48,8 @@ const MIN_SCALE = 1;
 const MAX_SCALE = 4;
 /** 每个设备横向槽位最小像素宽度（设备多时画布自动扩展，避免标签/线条重叠） */
 const SLOT_WIDTH = 108;
+/** 拓扑深度每层参考像素高度（画布高度随最大深度自动扩展） */
+const DEPTH_ROW_PX = 118;
 
 /** 估算文本像素宽度（中文按 1em，ASCII 按 0.62em） */
 function textWidth(text: string, fontSize: number): number {
@@ -67,15 +69,22 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
   }, []);
 
   const width = useMemo(() => {
-    // 画布自动扩展：按同层最多设备数计算最小宽度，设备多时画布变宽，
+    // 画布自动扩展：按同一深度行最多设备数计算最小宽度，设备多时画布变宽，
     // 设备少时保持容器宽度，避免所有设备挤在固定宽度内导致标签/线条重叠
-    const countByType: Record<string, number> = {};
-    for (const d of devices) countByType[d.type] = (countByType[d.type] ?? 0) + 1;
-    const maxLayerCount = Math.max(1, ...Object.values(countByType));
+    const countByRow = new Map<number, number>();
+    for (const d of devices) {
+      countByRow.set(d.y, (countByRow.get(d.y) ?? 0) + 1);
+    }
+    const maxRowCount = Math.max(1, ...countByRow.values());
     const base = containerWidth > 0 ? containerWidth : Math.min(windowWidth - 32, 420);
-    return Math.max(base, maxLayerCount * SLOT_WIDTH);
+    return Math.max(base, maxRowCount * SLOT_WIDTH);
   }, [containerWidth, windowWidth, devices]);
-  const height = CANVAS_HEIGHT;
+
+  // 画布自动扩展：高度随拓扑最大深度（设备最大 y）动态增长，层级多时画布变高
+  const height = useMemo(() => {
+    const maxY = devices.reduce((m, d) => Math.max(m, d.y), 0);
+    return Math.max(CANVAS_HEIGHT, TOP_PAD * 2 + (maxY / 100) * 900 + 70);
+  }, [devices]);
 
   const px = useCallback(
     (v: number) => (v / 100) * width,
@@ -219,11 +228,12 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
     );
   }
 
-  /** 设备文字标签（编号 + 名称，带半透明白底板；非顶部设备放图符上方空白处）。
+  /** 设备文字标签（编号 + 名称，带半透明白底板；顶部第一行设备放图符下方，其余放上方）。
    *  底板使用 pointerEvents="none"，确保不拦截下方图符的点击；
     靠边设备自动向内偏移，避免文字被画布边缘裁剪。 */
   const renderLabel = (d: ElectricalDevice, x: number, y: number) => {
-    const above = py(d.y) > 58;
+    // 第一行（y 较小，即拓扑深度 0）标签放下方空白处，其余行放上方
+    const above = d.y > 10;
     const codeY = above ? y - 16 : y + 24;
     const nameY = above ? y - 30 : y + 38;
     const codeW = textWidth(d.code, 11) + 8;
@@ -288,10 +298,14 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
         <GestureDetector gesture={composed}>
           <Animated.View style={[styles.canvasInner, canvasStyle]}>
             <Svg width={width} height={height}>
-              {/* 连线（上游 → 下游）：优先竖直布置，竖直无法排布时使用直角折线；同上游多条连线水平段错开防重叠 */}
+              {/* 连线（上游 → 下游）：优先竖直布置，竖直无法排布时使用直角折线。
+                  同一上游多条连线：起点从上游图符底部按序错开，水平段高度再错开，
+                  彻底避免多条线重合到一块 */}
               {edges.map(({ from, to, idx, cnt }) => {
                 const on = isOn(to);
-                const x1 = px(from.x);
+                // 同父多子：连线起点在父图符底部按序错开，避免起点段完全重合
+                const startOffset = cnt > 1 ? (idx - (cnt - 1) / 2) * 8 : 0;
+                const x1 = px(from.x) + startOffset;
                 const y1 = py(from.y) + 8;
                 const x2 = px(to.x);
                 const y2 = py(to.y) - 10;
