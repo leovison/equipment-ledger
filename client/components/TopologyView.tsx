@@ -76,6 +76,23 @@ function hitTestDevice(
   return null;
 }
 
+/**
+ * 触摸坐标 → 画布内容坐标（worklet）。
+ * GestureDetector 附加视图带有 transform: translate(tx,ty) 后 scale(s)（缩放围绕视图中心），
+ * 触摸事件坐标是相对未变换视图布局的坐标，需先减平移、除缩放，并校正"先平移后缩放"的中心偏移：
+ *   C = (P - t)/s + c*(1 - 1/s)，c = 视图中心
+ */
+function toCanvasX(e: number, tx: number, scale: number, width: number): number {
+  'worklet';
+  const cx = width / 2;
+  return (e - tx) / scale + cx * (1 - 1 / scale);
+}
+function toCanvasY(e: number, ty: number, scale: number, height: number): number {
+  'worklet';
+  const cy = height / 2;
+  return (e - ty) / scale + cy * (1 - 1 / scale);
+}
+
 interface Props {
   devices: ElectricalDevice[];
   energized: Map<string, boolean>;
@@ -467,13 +484,13 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
         .maxPointers(1)
         .enabled(zoomActive || viewMode === 'pan')
         .onTouchesDown((e, manager) => {
-          // 移动画布模式：任意位置单指都可移动画面
+          // 手形工具模式：任意位置单指都可移动画面
           if (viewMode === 'pan') return;
           // 其余模式：单指按在设备虚线框内时不移动画面（让位给设备点击/长按拖动）
           const t = e.changedTouches[0];
           if (!t) return;
-          const sx = (t.x - tx.value) / scale.value;
-          const sy = (t.y - ty.value) / scale.value;
+          const sx = toCanvasX(t.x, tx.value, scale.value, width);
+          const sy = toCanvasY(t.y, ty.value, scale.value, height);
           if (hitTestDevice(sx, sy, devices, width, height)) {
             manager.fail();
           }
@@ -493,48 +510,47 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
   );
 
   /**
-   * 长按设备拖动：按下 400ms 后激活（未达长按的轻点留给 SVG onPress 弹详情）。
-   * 命中检测用画布坐标（扣除平移/缩放），拖动按 GRID 栅格吸附，
-   * 实时通过 dragOverrides 更新渲染坐标（连线自动跟随），松手后回调 onMoveDevice 持久化。
+   * 长按设备拖动：按下即命中检测并记录拖动起点，长按 400ms 后激活拖动
+   * （未达长按的轻点留给 SVG onPress 弹详情）。
+   * 拖动按 GRID 栅格吸附，实时通过 dragOverrides 更新渲染坐标（连线自动跟随），
+   * 松手后回调 onMoveDevice 持久化。缩放/平移状态下坐标均经 toCanvas 中心校正。
    */
   const deviceDrag = useMemo(
     () =>
       Gesture.Pan()
         .maxPointers(1)
         .onTouchesDown((e, manager) => {
-          // 移动画布模式：禁用设备拖动，画面移动优先
+          // 手形工具模式：禁用设备拖动，画面移动优先
           if (viewMode === 'pan') {
             manager.fail();
             return;
           }
-          // 选择设备模式：触摸选中设备时立即激活（无需长按即可拖动）
-          if (viewMode === 'moveDevice' && selectedDeviceId) {
-            const t = e.changedTouches[0];
-            if (!t) return;
-            const sx = (t.x - tx.value) / scale.value;
-            const sy = (t.y - ty.value) / scale.value;
-            if (hitTestDevice(sx, sy, devices, width, height) === selectedDeviceId) {
-              manager.activate();
+          const t = e.changedTouches[0];
+          if (!t) return;
+          const sx = toCanvasX(t.x, tx.value, scale.value, width);
+          const sy = toCanvasY(t.y, ty.value, scale.value, height);
+          const hitId = hitTestDevice(sx, sy, devices, width, height);
+          if (!hitId) return;
+          // 命中设备：立即记录拖动起点（长按激活后直接使用，避免二次命中偏差导致拖不动）
+          let d0 = devices[0];
+          for (let i = 0; i < devices.length; i += 1) {
+            if (devices[i].id === hitId) {
+              d0 = devices[i];
+              break;
             }
+          }
+          dragSV.value = { id: hitId, x0: d0.x, y0: d0.y };
+          // 选择设备模式：触摸选中设备时立即激活（无需长按即可拖动）
+          if (viewMode === 'moveDevice' && selectedDeviceId && hitId === selectedDeviceId) {
+            manager.activate();
           }
         })
         .activateAfterLongPress(400)
-        .onStart((e) => {
-          const sx = (e.x - tx.value) / scale.value;
-          const sy = (e.y - ty.value) / scale.value;
-          const hitId = hitTestDevice(sx, sy, devices, width, height);
-          if (hitId) {
-            // 激活拖动：浅蓝色背景提示用户已进入可拖动状态
-            runOnJS(setDraggingDeviceId)(hitId);
-            let d0 = devices[0];
-            for (let i = 0; i < devices.length; i += 1) {
-              if (devices[i].id === hitId) {
-                d0 = devices[i];
-                break;
-              }
-            }
-            dragSV.value = { id: hitId, x0: d0.x, y0: d0.y };
-          }
+        .onStart(() => {
+          // 已激活拖动：浅蓝色背景提示用户可拖动（拖动起点在 onTouchesDown 已记录）
+          const st = dragSV.value;
+          if (!st) return;
+          runOnJS(setDraggingDeviceId)(st.id);
         })
         .onUpdate((e) => {
           const st = dragSV.value;
@@ -713,7 +729,7 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
       if (suppressPressRef.current || viewMode === 'pan') return;
       onPress();
     };
-    const isDragging = draggingDeviceId === d.id;
+    const isDragging = draggingDeviceId === d.id || (viewMode === 'moveDevice' && selectedDeviceId === d.id);
     const dragFill = isDragging ? 'rgba(144,202,249,0.45)' : 'rgba(0,0,0,0.01)';
     const dragProps = isDragging ? { stroke: DASH_ACTIVE, strokeWidth: 1.8, strokeDasharray: '5 4' } : DASH_PROPS;
     if (d.type === 'busbar') {
