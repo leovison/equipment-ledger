@@ -73,6 +73,20 @@ export default function HomeScreen() {
     return countStatus(data.devices, level);
   }, [data, level]);
 
+  /** 长按拖动设备结束：持久化手动坐标（layoutManual 标记后 autoLayout 不再重排） */
+  const moveDevice = useCallback(
+    (device: ElectricalDevice, x: number, y: number) => {
+      if (!data) return;
+      const nextDevices = data.devices.map((d) =>
+        d.id === device.id ? { ...d, x, y, layoutManual: true } : d,
+      );
+      const nextData: AppData = { devices: nextDevices, updatedAt: new Date().toISOString() };
+      setData(nextData);
+      void saveAppData(nextData);
+    },
+    [data],
+  );
+
   const togglePower = useCallback(
     (device: ElectricalDevice) => {
       if (!data) return;
@@ -165,6 +179,7 @@ export default function HomeScreen() {
         <View style={styles.topologyCard}>
           <TopologyView
             devices={levelDevices}
+            onMoveDevice={moveDevice}
             energized={energized}
             level={level}
             onDevicePress={handleDevicePress}

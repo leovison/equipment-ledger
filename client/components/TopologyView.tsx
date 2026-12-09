@@ -12,7 +12,7 @@
  * - 点击图符：弹出停电/送电/详情操作
  * - 设备文字标签显示在图符上方空白处，带半透明白底板防遮挡
  */
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { View, Text, StyleSheet, useWindowDimensions, Pressable } from 'react-native';
 import Svg, { G, Line, Rect, Circle, Path, Text as SvgText } from 'react-native-svg';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
@@ -41,11 +41,15 @@ interface Props {
   level: VoltageLevel;
   /** 点击设备回调（返回该设备） */
   onDevicePress: (device: ElectricalDevice) => void;
+  /** 长按拖动设备结束回调（新坐标，百分比；父组件持久化后设备坐标随连线更新） */
+  onMoveDevice?: (device: ElectricalDevice, x: number, y: number) => void;
 }
 
 const CANVAS_HEIGHT = 560;
 const TOP_PAD = 28;
-const MIN_SCALE = 1;
+const MIN_SCALE = 0.5;
+/** 设备长按拖动时的栅格步长（百分比）：移动按栅格吸附，便于对齐 */
+const GRID = 2;
 const MAX_SCALE = 4;
 /** 每个设备横向槽位最小像素宽度（设备多时画布自动扩展，避免标签/线条重叠） */
 const SLOT_WIDTH = 108;
@@ -61,7 +65,7 @@ function textWidth(text: string, fontSize: number): number {
   return w;
 }
 
-export function TopologyView({ devices, energized, level, onDevicePress }: Props) {
+export function TopologyView({ devices, energized, level, onDevicePress, onMoveDevice }: Props) {
   const { width: windowWidth } = useWindowDimensions();
   const [containerWidth, setContainerWidth] = useState(0);
 
@@ -164,7 +168,39 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
    * 垂直段 × 水平段相交时，后绘制的边在交点画拱桥弧（跨线），
    * 另一条线保持连续——用"跨线"方式明确表示两线只是相交而非连接。
    */
+  /**
+   * 设备长按拖动状态：dragOverrides 保存拖动中的实时坐标（渲染 + 连线跟随），
+   * 松手后 commitDrag 回调 onMoveDevice 持久化（layoutManual 标记后 autoLayout 不再重排）。
+   */
+  const dragSV = useSharedValue<{ id: string; x0: number; y0: number } | null>(null);
+  const [dragOverrides, setDragOverrides] = useState<Record<string, { x: number; y: number }>>({});
+  const dragOverridesRef = useRef<Record<string, { x: number; y: number }>>({});
+  const suppressPressRef = useRef(false);
+
+  const updateDrag = useCallback((id: string, x: number, y: number) => {
+    const next = { ...dragOverridesRef.current, [id]: { x, y } };
+    dragOverridesRef.current = next;
+    setDragOverrides(next);
+  }, []);
+
+  const commitDrag = useCallback(
+    (id: string, x: number, y: number) => {
+      const d = devices.find((dev) => dev.id === id);
+      if (d && onMoveDevice) onMoveDevice(d, x, y);
+      dragOverridesRef.current = {};
+      setDragOverrides({});
+      // 拖动刚结束时抑制一次 SVG onPress，避免松手误弹详情
+      suppressPressRef.current = true;
+      setTimeout(() => {
+        suppressPressRef.current = false;
+      }, 400);
+    },
+    [devices, onMoveDevice],
+  );
+
   const edgeGeoms = useMemo(() => {
+    // 设备拖动覆盖坐标：连线跟随设备实时位置
+    const posOf = (d: ElectricalDevice) => dragOverrides[d.id] ?? { x: d.x, y: d.y };
     const r2 = (v: number) => Math.round(v * 10) / 10;
     const ARC = 3.5; // 拱桥弧半径
     const EPS = 4.5; // 忽略距段端点过近的接触（相邻边共享端点不算交叉）
@@ -177,25 +213,25 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
       let y1: number;
       if (from.type === 'doubleSwitch') {
         const tapX = cnt > 1 ? -9 + (idx / (cnt - 1)) * 18 : 0;
-        x1 = px(from.x) + tapX;
-        y1 = py(from.y) - 16;
+        x1 = px(posOf(from).x) + tapX;
+        y1 = py(posOf(from).y) - 16;
       } else if (from.type === 'doubleTransformer') {
         // 双出线变压器出线端口：出线1（左 x-6.5）/出线2（右 x+6.5），引线底部 y+22
         const portX = port === '2' ? 6.5 : -6.5;
         const startOffset = cnt > 1 ? (idx - (cnt - 1) / 2) * 6 : 0;
-        x1 = px(from.x) + portX + startOffset;
-        y1 = py(from.y) + 22;
+        x1 = px(posOf(from).x) + portX + startOffset;
+        y1 = py(posOf(from).y) + 22;
       } else {
         const startOffset = cnt > 1 ? (idx - (cnt - 1) / 2) * 8 : 0;
-        x1 = px(from.x) + startOffset;
-        y1 = py(from.y) + (from.type === 'switch' ? 14 : 8);
+        x1 = px(posOf(from).x) + startOffset;
+        y1 = py(posOf(from).y) + (from.type === 'switch' ? 14 : 8);
       }
       const toOffset = toCnt > 1 ? (toIdx - (toCnt - 1) / 2) * 8 : 0;
-      const x2 = px(to.x) + toOffset;
+      const x2 = px(posOf(to).x) + toOffset;
       const y2 =
         to.type === 'doubleSwitch'
-          ? py(to.y) + 16
-          : py(to.y) - (to.type === 'switch' || to.type === 'doubleTransformer' ? 24 : 10);
+          ? py(posOf(to).y) + 16
+          : py(posOf(to).y) - (to.type === 'switch' || to.type === 'doubleTransformer' ? 24 : 10);
       const sameX = Math.abs(x1 - x2) < 4;
       let pts: { x: number; y: number }[];
       if (sameX) {
@@ -297,7 +333,7 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
       }
       return { id: g.id, on: g.on, d };
     });
-  }, [edges, px, py, isOn]);
+  }, [edges, px, py, isOn, dragOverrides]);
 
   // ==================== 缩放与平移（地图式） ====================
   const scale = useSharedValue(1);
@@ -329,7 +365,9 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
   const pan = useMemo(
     () =>
       Gesture.Pan()
-        .minPointers(2)
+        .minPointers(1)
+        // 仅缩放状态下启用单指平移画面（原尺寸时单指用于点击设备）
+        .enabled(zoomActive)
         .onUpdate((e) => {
           tx.value = savedTx.value + e.translationX;
           ty.value = savedTy.value + e.translationY;
@@ -338,10 +376,88 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
           savedTx.value = tx.value;
           savedTy.value = ty.value;
         }),
-    [tx, ty, savedTx, savedTy],
+    [tx, ty, savedTx, savedTy, zoomActive],
   );
 
-  const composed = useMemo(() => Gesture.Simultaneous(pinch, pan), [pinch, pan]);
+  /**
+   * 长按设备拖动：按下 400ms 后激活（未达长按的轻点留给 SVG onPress 弹详情）。
+   * 命中检测用画布坐标（扣除平移/缩放），拖动按 GRID 栅格吸附，
+   * 实时通过 dragOverrides 更新渲染坐标（连线自动跟随），松手后回调 onMoveDevice 持久化。
+   */
+  const deviceDrag = useMemo(
+    () =>
+      Gesture.Pan()
+        .activateAfterLongPress(400)
+        .onStart((e) => {
+          const sx = (e.x - tx.value) / scale.value;
+          const sy = (e.y - ty.value) / scale.value;
+          let hitId: string | null = null;
+          let hitX = 0;
+          let hitY = 0;
+          for (let i = devices.length - 1; i >= 0; i -= 1) {
+            const d = devices[i];
+            const xPx = (d.x / 100) * width;
+            const yPx = TOP_PAD + (d.y / 100) * (height - TOP_PAD * 2);
+            let hw = 18;
+            let hh = 18;
+            if (d.type === 'busbar') {
+              const w = Math.min(46, width * 0.42) + 16;
+              hw = w / 2;
+              hh = 13;
+            } else if (d.type === 'switch') {
+              hw = 22;
+              hh = 16;
+            } else if (d.type === 'doubleSwitch') {
+              hw = 22;
+              hh = 20;
+            } else if (d.type === 'doubleTransformer') {
+              hw = 22;
+              hh = 28;
+            } else if (d.type === 'transformer') {
+              hw = 18;
+              hh = 24;
+            }
+            if (sx >= xPx - hw && sx <= xPx + hw && sy >= yPx - hh && sy <= yPx + hh) {
+              hitId = d.id;
+              hitX = d.x;
+              hitY = d.y;
+              break;
+            }
+          }
+          if (hitId) {
+            dragSV.value = { id: hitId, x0: hitX, y0: hitY };
+          }
+        })
+        .onUpdate((e) => {
+          const st = dragSV.value;
+          if (!st) return;
+          // e.translationX/Y 为自手势开始的总位移；x0/y0 为设备初始坐标，始终不变
+          const kx = 100 / (width * scale.value);
+          const ky = 100 / ((height - TOP_PAD * 2) * scale.value);
+          const nx = Math.min(100, Math.max(0, Math.round((st.x0 + e.translationX * kx) / GRID) * GRID));
+          const ny = Math.min(100, Math.max(0, Math.round((st.y0 + e.translationY * ky) / GRID) * GRID));
+          runOnJS(updateDrag)(st.id, nx, ny);
+        })
+        .onEnd((e) => {
+          const st = dragSV.value;
+          if (!st) return;
+          const kx = 100 / (width * scale.value);
+          const ky = 100 / ((height - TOP_PAD * 2) * scale.value);
+          const nx = Math.min(100, Math.max(0, Math.round((st.x0 + e.translationX * kx) / GRID) * GRID));
+          const ny = Math.min(100, Math.max(0, Math.round((st.y0 + e.translationY * ky) / GRID) * GRID));
+          runOnJS(commitDrag)(st.id, nx, ny);
+          dragSV.value = null;
+        })
+        .onFinalize(() => {
+          dragSV.value = null;
+        }),
+    [devices, width, height, scale, tx, ty, updateDrag, commitDrag],
+  );
+
+  const composed = useMemo(
+    () => Gesture.Simultaneous(pinch, Gesture.Exclusive(deviceDrag, pan)),
+    [pinch, deviceDrag, pan],
+  );
 
   const canvasStyle = useAnimatedStyle(() => ({
     transform: [
@@ -428,28 +544,33 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
     );
   };
 
-  /** 点击热区：淡虚线框出设备可点击范围，范围内点击弹出设备详情 */
+  /** 点击热区：淡虚线框出设备可点击范围，范围内任意点击都弹出设备详情 */
   const DASH = '#B0BEC5';
   const DASH_PROPS = { stroke: DASH, strokeWidth: 1.2, strokeDasharray: '5 4' } as const;
   const hitArea = (d: ElectricalDevice, x: number, y: number, onPress: () => void) => {
+    // 长按拖动刚结束时抑制一次点击，避免松手误弹详情
+    const handlePress = () => {
+      if (suppressPressRef.current) return;
+      onPress();
+    };
     if (d.type === 'busbar') {
       const w = Math.min(46, width * 0.42) + 16;
-      return <Rect x={x - w / 2} y={y - 13} width={w} height={26} rx={4} fill="transparent" {...DASH_PROPS} onPress={onPress} />;
+      return <Rect x={x - w / 2} y={y - 13} width={w} height={26} rx={4} fill="rgba(0,0,0,0.01)" {...DASH_PROPS} onPress={handlePress} />;
     }
     if (d.type === 'switch') {
-      return <Rect x={x - 22} y={y - 16} width={44} height={32} rx={6} fill="transparent" {...DASH_PROPS} onPress={onPress} />;
+      return <Rect x={x - 22} y={y - 16} width={44} height={32} rx={6} fill="rgba(0,0,0,0.01)" {...DASH_PROPS} onPress={handlePress} />;
     }
     if (d.type === 'doubleSwitch') {
-      return <Rect x={x - 22} y={y - 20} width={44} height={40} rx={8} fill="transparent" {...DASH_PROPS} onPress={onPress} />;
+      return <Rect x={x - 22} y={y - 20} width={44} height={40} rx={8} fill="rgba(0,0,0,0.01)" {...DASH_PROPS} onPress={handlePress} />;
     }
     if (d.type === 'doubleTransformer') {
-      return <Rect x={x - 22} y={y - 28} width={44} height={56} rx={8} fill="transparent" {...DASH_PROPS} onPress={onPress} />;
+      return <Rect x={x - 22} y={y - 28} width={44} height={56} rx={8} fill="rgba(0,0,0,0.01)" {...DASH_PROPS} onPress={handlePress} />;
     }
     if (d.type === 'transformer') {
-      return <Rect x={x - 18} y={y - 24} width={36} height={48} rx={8} fill="transparent" {...DASH_PROPS} onPress={onPress} />;
+      return <Rect x={x - 18} y={y - 24} width={36} height={48} rx={8} fill="rgba(0,0,0,0.01)" {...DASH_PROPS} onPress={handlePress} />;
     }
     // load
-    return <Rect x={x - 18} y={y - 18} width={36} height={36} rx={10} fill="transparent" {...DASH_PROPS} onPress={onPress} />;
+    return <Rect x={x - 18} y={y - 18} width={36} height={36} rx={10} fill="rgba(0,0,0,0.01)" {...DASH_PROPS} onPress={handlePress} />;
   };
 
   return (
@@ -494,8 +615,10 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
               ))}
 
               {devices.map((d) => {
-                const x = px(d.x);
-                const y = py(d.y);
+                // 拖动中的设备使用实时覆盖坐标（松手持久化后由 props 生效）
+                const pos = dragOverrides[d.id] ?? { x: d.x, y: d.y };
+                const x = px(pos.x);
+                const y = py(pos.y);
                 const on = isOn(d);
                 const color = on ? COLOR_ON : COLOR_OFF;
                 switch (d.type) {

@@ -284,9 +284,13 @@ function computeDepths(devices: ElectricalDevice[]): Map<string, number> {
  */
 export function autoLayout(devices: ElectricalDevice[]): ElectricalDevice[] {
   const result: ElectricalDevice[] = [];
+  // 手动布局设备：用户长按拖动后保留坐标，不参与自动布局（避免每次重排覆盖手动位置）
+  const manual = devices.filter((d) => d.layoutManual);
+  const auto = devices.filter((d) => !d.layoutManual);
+  for (const d of manual) result.push(d);
   const levels: VoltageLevel[] = ['10kV', '400V'];
   for (const level of levels) {
-    const levelDevices = devices.filter((d) => d.voltageLevel === level);
+    const levelDevices = auto.filter((d) => d.voltageLevel === level);
     if (levelDevices.length === 0) continue;
     const depth = computeDepths(levelDevices);
     const maxDepth = Math.max(...depth.values());

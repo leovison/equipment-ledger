@@ -43,6 +43,8 @@ export interface ElectricalDevice {
   x: number;
   /** 拓扑图纵坐标（0-100，百分比） */
   y: number;
+  /** 手动布局标记：用户长按拖动设备后置 true，autoLayout 保留其坐标不再重排 */
+  layoutManual?: boolean;
 }
 
 /** 失电清单条目 */
