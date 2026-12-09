@@ -414,6 +414,8 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
   const [viewMode, setViewMode] = useState<ViewMode>('default');
   const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null);
   const [pickerVisible, setPickerVisible] = useState(false);
+  /** 当前正在拖动（长按激活后）的设备：用于浅蓝色背景提示用户可拖动 */
+  const [draggingDeviceId, setDraggingDeviceId] = useState<string | null>(null);
 
   /** 限制平移范围：保证画布内容始终留在视野内（缩小后内容不会移出视野导致图形消失） */
   const clampTxTy = useCallback(() => {
@@ -479,7 +481,9 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
         .onUpdate((e) => {
           tx.value = savedTx.value + e.translationX;
           ty.value = savedTy.value + e.translationY;
-          clampTxTy();
+          // 手形工具模式：像 PDF/AutoCAD 一样自由平移画面（不做边界约束）；
+          // 其余模式（缩放后空白单指平移）保持边界约束，防止内容移出视野
+          if (viewMode !== 'pan') clampTxTy();
         })
         .onEnd(() => {
           savedTx.value = tx.value;
@@ -520,6 +524,8 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
           const sy = (e.y - ty.value) / scale.value;
           const hitId = hitTestDevice(sx, sy, devices, width, height);
           if (hitId) {
+            // 激活拖动：浅蓝色背景提示用户已进入可拖动状态
+            runOnJS(setDraggingDeviceId)(hitId);
             let d0 = devices[0];
             for (let i = 0; i < devices.length; i += 1) {
               if (devices[i].id === hitId) {
@@ -552,6 +558,7 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
         })
         .onFinalize(() => {
           dragSV.value = null;
+          runOnJS(setDraggingDeviceId)(null);
         }),
     [devices, width, height, scale, tx, ty, updateDrag, commitDrag, viewMode, selectedDeviceId],
   );
@@ -630,7 +637,7 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
     runOnJS(setZoomActive)(false);
   }, [scale, savedScale, tx, ty, savedTx, savedTy, zoomVisible]);
 
-  /** 移动画布按钮：进入后单指任意位置可移动画面（未缩放也可），再次点击退出 */
+  /** 手形工具按钮：进入后像 PDF/AutoCAD 一样单指自由平移画面（任意位置、未缩放也可），再次点击退出 */
   const togglePanMode = useCallback(() => {
     setViewMode((m) => (m === 'pan' ? 'default' : 'pan'));
     setSelectedDeviceId(null);
@@ -695,8 +702,10 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
     );
   };
 
-  /** 点击热区：淡虚线框出设备可点击范围，范围内任意点击都弹出设备详情 */
+  /** 点击热区：淡虚线框出设备可点击范围，范围内任意点击都弹出设备详情；
+   *  长按激活拖动时填充浅蓝色背景提示用户可拖动 */
   const DASH = '#B0BEC5';
+  const DASH_ACTIVE = '#29B6F6';
   const DASH_PROPS = { stroke: DASH, strokeWidth: 1.2, strokeDasharray: '5 4' } as const;
   const hitArea = (d: ElectricalDevice, x: number, y: number, onPress: () => void) => {
     // 长按拖动刚结束时抑制一次点击，避免松手误弹详情；移动画布模式下不弹详情
@@ -704,24 +713,27 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
       if (suppressPressRef.current || viewMode === 'pan') return;
       onPress();
     };
+    const isDragging = draggingDeviceId === d.id;
+    const dragFill = isDragging ? 'rgba(144,202,249,0.45)' : 'rgba(0,0,0,0.01)';
+    const dragProps = isDragging ? { stroke: DASH_ACTIVE, strokeWidth: 1.8, strokeDasharray: '5 4' } : DASH_PROPS;
     if (d.type === 'busbar') {
       const w = Math.min(46, width * 0.42) + 16;
-      return <Rect x={x - w / 2} y={y - 13} width={w} height={26} rx={4} fill="rgba(0,0,0,0.01)" {...DASH_PROPS} onPress={handlePress} />;
+      return <Rect x={x - w / 2} y={y - 13} width={w} height={26} rx={4} fill={dragFill} {...dragProps} onPress={handlePress} />;
     }
     if (d.type === 'switch') {
-      return <Rect x={x - 22} y={y - 16} width={44} height={32} rx={6} fill="rgba(0,0,0,0.01)" {...DASH_PROPS} onPress={handlePress} />;
+      return <Rect x={x - 22} y={y - 16} width={44} height={32} rx={6} fill={dragFill} {...dragProps} onPress={handlePress} />;
     }
     if (d.type === 'doubleSwitch') {
-      return <Rect x={x - 22} y={y - 20} width={44} height={40} rx={8} fill="rgba(0,0,0,0.01)" {...DASH_PROPS} onPress={handlePress} />;
+      return <Rect x={x - 22} y={y - 20} width={44} height={40} rx={8} fill={dragFill} {...dragProps} onPress={handlePress} />;
     }
     if (d.type === 'doubleTransformer') {
-      return <Rect x={x - 22} y={y - 28} width={44} height={56} rx={8} fill="rgba(0,0,0,0.01)" {...DASH_PROPS} onPress={handlePress} />;
+      return <Rect x={x - 22} y={y - 28} width={44} height={56} rx={8} fill={dragFill} {...dragProps} onPress={handlePress} />;
     }
     if (d.type === 'transformer') {
-      return <Rect x={x - 18} y={y - 24} width={36} height={48} rx={8} fill="rgba(0,0,0,0.01)" {...DASH_PROPS} onPress={handlePress} />;
+      return <Rect x={x - 18} y={y - 24} width={36} height={48} rx={8} fill={dragFill} {...dragProps} onPress={handlePress} />;
     }
     // load
-    return <Rect x={x - 18} y={y - 18} width={36} height={36} rx={10} fill="rgba(0,0,0,0.01)" {...DASH_PROPS} onPress={handlePress} />;
+    return <Rect x={x - 18} y={y - 18} width={36} height={36} rx={10} fill={dragFill} {...dragProps} onPress={handlePress} />;
   };
 
   return (
@@ -929,7 +941,7 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
             style={[styles.modeBtn, viewMode === 'pan' && styles.modeBtnActive]}
             onPress={togglePanMode}
           >
-            <Text style={styles.modeBtnText}>{viewMode === 'pan' ? '退出移动' : '移动画布'}</Text>
+            <Text style={styles.modeBtnText}>{viewMode === 'pan' ? '✋ 退出手形' : '✋ 手形工具'}</Text>
           </Pressable>
           <Pressable
             style={[styles.modeBtn, viewMode === 'moveDevice' && styles.modeBtnActive]}
