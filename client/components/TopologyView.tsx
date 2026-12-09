@@ -24,6 +24,7 @@ import Animated, {
   runOnJS,
 } from 'react-native-reanimated';
 import type { ElectricalDevice, VoltageLevel } from '../lib/electrical/types';
+import { splitUpstreamRef, upstreamCodeOf } from '../lib/electrical/types';
 
 const COLOR_ON = '#D32F2F'; // 带电红
 const COLOR_OFF = '#1565C0'; // 停电蓝
@@ -95,26 +96,58 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
   const edges = useMemo(() => {
     const byCode = new Map<string, ElectricalDevice>();
     for (const d of devices) byCode.set(d.code, d);
-    const list: { from: ElectricalDevice; to: ElectricalDevice; idx: number; cnt: number }[] = [];
+    const list: {
+      from: ElectricalDevice;
+      to: ElectricalDevice;
+      idx: number;
+      cnt: number;
+      port: '1' | '2' | null;
+      toIdx: number;
+      toCnt: number;
+    }[] = [];
+    // 上游端分组键：双出线变压器按出线端口分组（出线1/出线2 各自独立错开），其余按设备分组
+    const fromKey = (f: ElectricalDevice, up: string): string => {
+      if (f.type === 'doubleTransformer') {
+        const { port } = splitUpstreamRef(up);
+        return `${f.id}#${port ?? '1'}`;
+      }
+      return f.id;
+    };
     const fromCount = new Map<string, number>();
+    const toCount = new Map<string, number>();
     for (const d of devices) {
+      let toN = 0;
       for (const up of d.upstreamCodes) {
-        const from = byCode.get(up);
+        const from = byCode.get(upstreamCodeOf(up));
         if (from) {
-          const key = from.id;
+          const key = fromKey(from, up);
           fromCount.set(key, (fromCount.get(key) ?? 0) + 1);
+          toN += 1;
         }
       }
+      if (toN > 0) toCount.set(d.id, toN);
     }
     const fromIdx = new Map<string, number>();
+    const toIdx = new Map<string, number>();
     for (const d of devices) {
       for (const up of d.upstreamCodes) {
-        const from = byCode.get(up);
+        const from = byCode.get(upstreamCodeOf(up));
         if (from) {
-          const key = from.id;
+          const key = fromKey(from, up);
           const idx = fromIdx.get(key) ?? 0;
           fromIdx.set(key, idx + 1);
-          list.push({ from, to: d, idx, cnt: fromCount.get(key) ?? 1 });
+          const tIdx = toIdx.get(d.id) ?? 0;
+          toIdx.set(d.id, tIdx + 1);
+          const { port } = splitUpstreamRef(up);
+          list.push({
+            from,
+            to: d,
+            idx,
+            cnt: fromCount.get(key) ?? 1,
+            port: from.type === 'doubleTransformer' ? (port ?? '1') : null,
+            toIdx: tIdx,
+            toCnt: toCount.get(d.id) ?? 1,
+          });
         }
       }
     }
@@ -236,7 +269,7 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
     const above = d.y > 10;
     // 开关（垂直上下两端接线）与双切开关（上方触点1/2、下方触点3）图符较高，
     // 标签再上移一层，避免遮住接线端
-    const isTall = d.type === 'switch' || d.type === 'doubleSwitch';
+    const isTall = d.type === 'switch' || d.type === 'doubleSwitch' || d.type === 'doubleTransformer';
     const codeY = above ? y - (isTall ? 28 : 16) : y + (isTall ? 30 : 24);
     const codeW = textWidth(d.code, 11) + 8;
     // 保持底板完整落在画布内：靠左/靠右时整体平移
@@ -268,6 +301,9 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
     }
     if (d.type === 'doubleSwitch') {
       return <Rect x={x - 22} y={y - 20} width={44} height={40} rx={8} fill="transparent" {...DASH_PROPS} />;
+    }
+    if (d.type === 'doubleTransformer') {
+      return <Rect x={x - 22} y={y - 28} width={44} height={56} rx={8} fill="transparent" {...DASH_PROPS} />;
     }
     if (d.type === 'transformer') {
       return <Rect x={x - 18} y={y - 24} width={36} height={48} rx={8} fill="transparent" {...DASH_PROPS} />;
@@ -304,29 +340,39 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
               {/* 连线（上游 → 下游）：优先竖直布置，竖直无法排布时使用直角折线。
                   同一上游多条连线：起点从上游图符底部按序错开，水平段高度再错开，
                   彻底避免多条线重合到一块 */}
-              {edges.map(({ from, to, idx, cnt }) => {
+              {edges.map(({ from, to, idx, cnt, port, toIdx, toCnt }) => {
                 const on = isOn(to);
                 // 上游端：普通设备从图符底部按序错开引出；
                 // 开关为垂直上下两端接线，从下端（底部）引出；
                 // 双切开关作为上游时，下游连线分别接到触点1（左）/触点2（右），
-                // 下游多于 2 个时在触点1~触点2 之间按比例插值，避免重叠
+                // 下游多于 2 个时在触点1~触点2 之间按比例插值，避免重叠；
+                // 双出线变压器作为上游时，下游连线分别接出线1（左下）/出线2（右下），
+                // 同一出线多条连线按序错开
                 let x1: number;
                 let y1: number;
                 if (from.type === 'doubleSwitch') {
                   const tapX = cnt > 1 ? -9 + (idx / (cnt - 1)) * 18 : 0;
                   x1 = px(from.x) + tapX;
                   y1 = py(from.y) - 16;
+                } else if (from.type === 'doubleTransformer') {
+                  const portX = port === '2' ? 10 : -10;
+                  const startOffset = cnt > 1 ? (idx - (cnt - 1) / 2) * 6 : 0;
+                  x1 = px(from.x) + portX + startOffset;
+                  y1 = py(from.y) + 24;
                 } else {
                   const startOffset = cnt > 1 ? (idx - (cnt - 1) / 2) * 8 : 0;
                   x1 = px(from.x) + startOffset;
                   y1 = py(from.y) + (from.type === 'switch' ? 14 : 8);
                 }
-                // 下游端：开关接上端（顶部）；双切开关接触点3（底部）
-                const x2 = px(to.x);
+                // 下游端：开关接上端（顶部）；双切开关接触点3（底部）；
+                // 双出线变压器接上部触点（顶部）；
+                // 多上游设备在接入点按序水平错开，避免多条进线在设备顶部重合
+                const toOffset = toCnt > 1 ? (toIdx - (toCnt - 1) / 2) * 8 : 0;
+                const x2 = px(to.x) + toOffset;
                 const y2 =
                   to.type === 'doubleSwitch'
                     ? py(to.y) + 16
-                    : py(to.y) - (to.type === 'switch' ? 14 : 10);
+                    : py(to.y) - (to.type === 'switch' || to.type === 'doubleTransformer' ? 24 : 10);
                 const sameX = Math.abs(x1 - x2) < 4;
                 let points: string;
                 if (sameX) {
@@ -402,6 +448,30 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
                           />
                           {/* 下端导线（下游接线端） */}
                           <Line x1={x} y1={y + 6} x2={x} y2={y + 14} stroke={color} strokeWidth={2.5} />
+                        </G>
+                        {renderLabel(d, x, y)}
+                      </G>
+                    );
+                  case 'doubleTransformer':
+                    // 双出线变压器：上部触点接上游电源；下部左侧线圈=出线1、右侧线圈=出线2，
+                    // 分别接下游负荷（选择该变压器为上游时确认接入出线1还是出线2）
+                    return (
+                      <G key={d.id}>
+                        <G onPress={() => onDevicePress(d)}>
+                          {hitArea(d, x, y)}
+                          {/* 上部触点（上游接线端） */}
+                          <Line x1={x} y1={y - 26} x2={x} y2={y - 17} stroke={color} strokeWidth={2.5} />
+                          <Circle cx={x} cy={y - 26} r={2.2} fill={color} />
+                          {/* 上部一次绕组线圈 */}
+                          <Circle cx={x} cy={y - 11} r={6.5} stroke={color} strokeWidth={2.2} fill="none" />
+                          {/* 下部出线1 绕组线圈（左） */}
+                          <Circle cx={x - 10} cy={y + 10} r={6.5} stroke={color} strokeWidth={2.2} fill="none" />
+                          <Line x1={x - 10} y1={y + 16.5} x2={x - 10} y2={y + 24} stroke={color} strokeWidth={2.5} />
+                          <Circle cx={x - 10} cy={y + 24} r={2.2} fill={color} />
+                          {/* 下部出线2 绕组线圈（右） */}
+                          <Circle cx={x + 10} cy={y + 10} r={6.5} stroke={color} strokeWidth={2.2} fill="none" />
+                          <Line x1={x + 10} y1={y + 16.5} x2={x + 10} y2={y + 24} stroke={color} strokeWidth={2.5} />
+                          <Circle cx={x + 10} cy={y + 24} r={2.2} fill={color} />
                         </G>
                         {renderLabel(d, x, y)}
                       </G>

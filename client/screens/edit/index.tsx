@@ -26,6 +26,9 @@ import { loadAppData, saveAppData } from '../../lib/electrical/storage';
 import { sortByCabinet, canDeleteDevice, computeEnergized } from '../../lib/electrical/topology';
 import {
   DEVICE_TYPE_NAMES,
+  formatUpstreamRef,
+  splitUpstreamRef,
+  upstreamCodeOf,
   type AppData,
   type DeviceType,
   type ElectricalDevice,
@@ -33,7 +36,7 @@ import {
 } from '../../lib/electrical/types';
 
 const VOLTAGE_LEVELS: VoltageLevel[] = ['10kV', '400V'];
-const DEVICE_TYPES: DeviceType[] = ['busbar', 'switch', 'doubleSwitch', 'transformer', 'load'];
+const DEVICE_TYPES: DeviceType[] = ['busbar', 'switch', 'doubleSwitch', 'doubleTransformer', 'transformer', 'load'];
 
 interface FormState {
   code: string;
@@ -141,7 +144,7 @@ export default function EditScreen() {
     const ups = form.upstreamCodes
       .map((s) => s.trim())
       .filter(Boolean);
-    if (ups.some((u) => u.toLowerCase() === form.code.trim().toLowerCase())) {
+    if (ups.some((u) => upstreamCodeOf(u).toLowerCase() === form.code.trim().toLowerCase())) {
       return '上游编码不能包含设备自身';
     }
     return null;
@@ -181,9 +184,10 @@ export default function EditScreen() {
           if (d.id === editingId) return d;
           return {
             ...d,
-            upstreamCodes: d.upstreamCodes.map((u) =>
-              u === old.code ? code : u,
-            ),
+            upstreamCodes: d.upstreamCodes.map((u) => {
+              const ref = splitUpstreamRef(u);
+              return ref.code === old.code ? code + (ref.port ? `#${ref.port}` : '') : u;
+            }),
           };
         });
       }
@@ -207,8 +211,8 @@ export default function EditScreen() {
     Alert.alert(
       isEditing ? '确认修改' : '确认新增',
       isEditing
-        ? `将保存对设备 "${code}" 的以下修改：\n名称：${form.name.trim()}\n类型：${DEVICE_TYPE_NAMES[form.type]}\n电压等级：${form.voltageLevel}\n上游：${ups.length > 0 ? ups.join('、') : '无（电源）'}\n柜号：${form.cabinetNo.trim() || '—'}\n位置：${form.position.trim() || '—'}`
-        : `将新增设备：\n编码：${code}\n名称：${form.name.trim()}\n类型：${DEVICE_TYPE_NAMES[form.type]}\n电压等级：${form.voltageLevel}\n上游：${ups.length > 0 ? ups.join('、') : '无（电源）'}`,
+        ? `将保存对设备 "${code}" 的以下修改：\n名称：${form.name.trim()}\n类型：${DEVICE_TYPE_NAMES[form.type]}\n电压等级：${form.voltageLevel}\n上游：${ups.length > 0 ? ups.map((u) => formatUpstreamRef(u)).join('、') : '无（电源）'}\n柜号：${form.cabinetNo.trim() || '—'}\n位置：${form.position.trim() || '—'}`
+        : `将新增设备：\n编码：${code}\n名称：${form.name.trim()}\n类型：${DEVICE_TYPE_NAMES[form.type]}\n电压等级：${form.voltageLevel}\n上游：${ups.length > 0 ? ups.map((u) => formatUpstreamRef(u)).join('、') : '无（电源）'}`,
       [
         { text: '取消', style: 'cancel' },
         {
@@ -538,8 +542,32 @@ export default function EditScreen() {
                     key={d.id}
                     style={styles.pickerItem}
                     onPress={() => {
-                      updateUpstream(pickerIndex, d.code);
-                      setPickerVisible(false);
+                      if (d.type === 'doubleTransformer') {
+                        Alert.alert(
+                          '选择出线',
+                          `设备 "${d.code}" 是双出线变压器，请选择接入哪条出线：`,
+                          [
+                            { text: '取消', style: 'cancel' },
+                            {
+                              text: '出线1',
+                              onPress: () => {
+                                updateUpstream(pickerIndex, `${d.code}#1`);
+                                setPickerVisible(false);
+                              },
+                            },
+                            {
+                              text: '出线2',
+                              onPress: () => {
+                                updateUpstream(pickerIndex, `${d.code}#2`);
+                                setPickerVisible(false);
+                              },
+                            },
+                          ],
+                        );
+                      } else {
+                        updateUpstream(pickerIndex, d.code);
+                        setPickerVisible(false);
+                      }
                     }}
                   >
                     <View style={styles.pickerItemMain}>
@@ -587,6 +615,8 @@ function defaultY(type: DeviceType): number {
     case 'switch':
       return 38;
     case 'doubleSwitch':
+      return 38;
+    case 'doubleTransformer':
       return 38;
     case 'load':
       return 56;

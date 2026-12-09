@@ -12,6 +12,7 @@ import type {
   LossSummary,
   VoltageLevel,
 } from './types';
+import { upstreamCodeOf } from './types';
 
 /** 计算单个设备是否带电（基于上游关系，按拓扑序传播） */
 export function computeEnergized(devices: ElectricalDevice[]): Map<string, boolean> {
@@ -38,7 +39,7 @@ export function computeEnergized(devices: ElectricalDevice[]): Map<string, boole
 
     const upstreamIds: string[] = [];
     for (const code of device.upstreamCodes) {
-      const upId = codeToId.get(code);
+      const upId = codeToId.get(upstreamCodeOf(code));
       if (upId) upstreamIds.push(upId);
     }
 
@@ -79,7 +80,7 @@ export function lossReasonOf(
   for (const d of devices) codeToId.set(d.code, d.id);
   const lostUpstream = device.upstreamCodes
     .map((code) => {
-      const id = codeToId.get(code);
+      const id = codeToId.get(upstreamCodeOf(code));
       return id ? { code, id } : null;
     })
     .filter((u): u is { code: string; id: string } => u !== null)
@@ -203,7 +204,7 @@ export function findDownstream(
   devices: ElectricalDevice[],
 ): ElectricalDevice[] {
   return devices.filter(
-    (d) => d.id !== device.id && d.upstreamCodes.includes(device.code),
+    (d) => d.id !== device.id && d.upstreamCodes.some((u) => upstreamCodeOf(u) === device.code),
   );
 }
 

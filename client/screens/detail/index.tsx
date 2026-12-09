@@ -11,6 +11,7 @@ import { Screen } from '../../components/Screen';
 import { useSafeRouter, useSafeSearchParams } from '../../hooks/useSafeRouter';
 import { loadAppData, saveAppData } from '../../lib/electrical/storage';
 import { computeEnergized, toggleDevicePower } from '../../lib/electrical/topology';
+import { upstreamCodeOf } from '../../lib/electrical/types';
 import { DEVICE_TYPE_NAMES, type AppData, type ElectricalDevice } from '../../lib/electrical/types';
 
 interface DetailParams {
@@ -52,13 +53,13 @@ export default function DetailScreen() {
     if (!data || !device) return [] as ElectricalDevice[];
     const byCode = new Map(data.devices.map((d) => [d.code, d]));
     return device.upstreamCodes
-      .map((c) => byCode.get(c))
+      .map((c) => byCode.get(upstreamCodeOf(c)))
       .filter((d): d is ElectricalDevice => Boolean(d));
   }, [data, device]);
 
   const downstreamDevices = useMemo(() => {
     if (!data || !device) return [] as ElectricalDevice[];
-    return data.devices.filter((d) => d.upstreamCodes.includes(device.code));
+    return data.devices.filter((d) => d.upstreamCodes.some((u) => upstreamCodeOf(u) === device.code));
   }, [data, device]);
 
   const togglePower = useCallback(() => {

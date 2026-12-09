@@ -6,13 +6,14 @@
 export type VoltageLevel = '10kV' | '400V';
 
 /** 设备类型 */
-export type DeviceType = 'busbar' | 'switch' | 'doubleSwitch' | 'transformer' | 'load';
+export type DeviceType = 'busbar' | 'switch' | 'doubleSwitch' | 'doubleTransformer' | 'transformer' | 'load';
 
 /** 设备类型中文名 */
 export const DEVICE_TYPE_NAMES: Record<DeviceType, string> = {
   busbar: '母线',
   switch: '开关',
   doubleSwitch: '双切开关',
+  doubleTransformer: '双出线变压器',
   transformer: '变压器',
   load: '负荷',
 };
@@ -33,7 +34,8 @@ export interface ElectricalDevice {
   cabinetNo?: string;
   /** 位置（如 开关室、配电室） */
   position?: string;
-  /** 上游设备编码列表（连线从上到下；有两个上游时需上游全部停电才失电） */
+  /** 上游设备编码列表（连线从上到下；有两个上游时需上游全部停电才失电）。
+   * 双出线变压器作上游时格式为 CODE#1 / CODE#2（出线1 / 出线2）。 */
   upstreamCodes: string[];
   /** 人为投运状态（可点击停/送电切换） */
   switchedOn: boolean;
@@ -74,4 +76,26 @@ export interface AppData {
   devices: ElectricalDevice[];
   /** 更新时间 */
   updatedAt: string;
+}
+
+/** 解析上游引用：支持 "CODE" 与 "CODE#1"/"CODE#2"（双出线变压器出线端口） */
+export function splitUpstreamRef(raw: string): { code: string; port: '1' | '2' | null } {
+  const idx = raw.indexOf('#');
+  if (idx > 0) {
+    const code = raw.slice(0, idx);
+    const port = raw.slice(idx + 1);
+    return { code, port: port === '1' || port === '2' ? (port as '1' | '2') : null };
+  }
+  return { code: raw, port: null };
+}
+
+/** 上游引用的设备编码（去掉出线端口后缀） */
+export function upstreamCodeOf(raw: string): string {
+  return splitUpstreamRef(raw).code;
+}
+
+/** 上游引用的人类可读展示：T2（出线1） */
+export function formatUpstreamRef(raw: string): string {
+  const { code, port } = splitUpstreamRef(raw);
+  return port ? `${code}（出线${port}）` : code;
 }

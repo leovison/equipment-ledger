@@ -31,7 +31,7 @@ import {
   countStatus,
 } from '../../lib/electrical/topology';
 import { autoLayout } from '../../lib/electrical/parser';
-import { DEVICE_TYPE_NAMES, type AppData, type ElectricalDevice, type VoltageLevel } from '../../lib/electrical/types';
+import { DEVICE_TYPE_NAMES, formatUpstreamRef, type AppData, type ElectricalDevice, type VoltageLevel } from '../../lib/electrical/types';
 
 export default function HomeScreen() {
   const router = useSafeRouter();
@@ -110,7 +110,7 @@ export default function HomeScreen() {
           `电压等级：${device.voltageLevel}`,
           `位置：${device.position ?? '—'}`,
           `柜号：${device.cabinetNo ?? '—'}`,
-          `上游：${device.upstreamCodes.length > 0 ? device.upstreamCodes.join('、') : '无（电源）'}`,
+          `上游：${device.upstreamCodes.length > 0 ? device.upstreamCodes.map((u) => formatUpstreamRef(u)).join('、') : '无（电源）'}`,
           `当前状态：${isOn ? '带电' : '失电'}`,
         ].join('\n'),
         [

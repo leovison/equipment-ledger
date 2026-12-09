@@ -5,6 +5,7 @@
  * 解析后按柜号排序、自动生成拓扑坐标。
  */
 import type { DeviceType, ElectricalDevice, VoltageLevel } from './types';
+import { upstreamCodeOf } from './types';
 import { sortByCabinet } from './topology';
 
 /** 解析结果 */
@@ -93,6 +94,7 @@ export function parseType(raw: string): DeviceType | null {
   const v = raw.trim().toLowerCase();
   if (/^busbar$|母线|母排/.test(v)) return 'busbar';
   if (/^doubleswitch$|^double$|^ds$|双切|双投|双掷|转换开关/.test(v)) return 'doubleSwitch';
+  if (/^doubletransformer$|^dt$|双出线|双绕组/.test(v)) return 'doubleTransformer';
   if (/^switch$|开关|断路器|刀闸|隔离开关/.test(v)) return 'switch';
   if (/^transformer$|^trans$|变压器|变电/.test(v)) return 'transformer';
   if (/^load$|负荷|负载|电机|电动机|用电设备/.test(v)) return 'load';
@@ -208,6 +210,7 @@ const LAYER_Y: Record<DeviceType, number> = {
   busbar: 20,
   switch: 38,
   doubleSwitch: 38,
+  doubleTransformer: 38,
   load: 56,
 };
 
@@ -245,7 +248,7 @@ function computeDepths(devices: ElectricalDevice[]): Map<string, number> {
     for (const d of devices) {
       if (depth.has(d.id)) continue;
       const upIds = d.upstreamCodes
-        .map((c) => byCode.get(c)?.id)
+        .map((c) => byCode.get(upstreamCodeOf(c))?.id)
         .filter((v): v is string => Boolean(v));
       if (upIds.length === 0) {
         depth.set(d.id, 0);
@@ -299,12 +302,12 @@ export function autoLayout(devices: ElectricalDevice[]): ElectricalDevice[] {
 
       // 无上游（电源类）均匀分布；有上游的贴近上游 x 中位数
       const sources = group.filter(
-        (d) => d.upstreamCodes.length === 0 || !d.upstreamCodes.some((c) => placedX.has(c)),
+        (d) => d.upstreamCodes.length === 0 || !d.upstreamCodes.some((c) => placedX.has(upstreamCodeOf(c))),
       );
       let srcIdx = 0;
       const items = group.map((d) => {
         const upXs = d.upstreamCodes
-          .map((c) => placedX.get(c))
+          .map((c) => placedX.get(upstreamCodeOf(c)))
           .filter((v): v is number => v !== undefined);
         if (upXs.length === 0) {
           const ref =
