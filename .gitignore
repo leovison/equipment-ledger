@@ -13,3 +13,4 @@ ios/
 logs/
 .env
 .DS_Store
+node-compile-cache/
