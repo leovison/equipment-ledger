@@ -34,6 +34,48 @@ const COLOR_EDGE = '#90A4AE'; // 连线灰蓝
 const COLOR_LABEL = '#37474F';
 const LABEL_BG = 'rgba(255,255,255,0.88)';
 
+/**
+ * 设备命中检测（worklet）：把画布坐标 (sx, sy)（已扣除平移/缩放）与各设备图符矩形比较，
+ * 命中则返回设备 id；命中范围与各图符尺寸一致（含虚线框可点击范围）。
+ */
+function hitTestDevice(
+  sx: number,
+  sy: number,
+  devices: ElectricalDevice[],
+  width: number,
+  height: number,
+): string | null {
+  'worklet';
+  for (let i = devices.length - 1; i >= 0; i -= 1) {
+    const d = devices[i];
+    const xPx = (d.x / 100) * width;
+    const yPx = TOP_PAD + (d.y / 100) * (height - TOP_PAD * 2);
+    let hw = 18;
+    let hh = 18;
+    if (d.type === 'busbar') {
+      const w = Math.min(46, width * 0.42) + 16;
+      hw = w / 2;
+      hh = 13;
+    } else if (d.type === 'switch') {
+      hw = 22;
+      hh = 16;
+    } else if (d.type === 'doubleSwitch') {
+      hw = 22;
+      hh = 20;
+    } else if (d.type === 'doubleTransformer') {
+      hw = 22;
+      hh = 28;
+    } else if (d.type === 'transformer') {
+      hw = 18;
+      hh = 24;
+    }
+    if (sx >= xPx - hw && sx <= xPx + hw && sy >= yPx - hh && sy <= yPx + hh) {
+      return d.id;
+    }
+  }
+  return null;
+}
+
 interface Props {
   devices: ElectricalDevice[];
   energized: Map<string, boolean>;
@@ -346,28 +388,48 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
   const zoomVisible = useSharedValue(0);
   const [zoomActive, setZoomActive] = useState(false);
 
+  const pinchBase = useSharedValue({ tx: 0, ty: 0, fx: 0, fy: 0 });
   const pinch = useMemo(
     () =>
       Gesture.Pinch()
-        .onStart(() => {
+        .onStart((e) => {
           zoomVisible.value = 1;
           runOnJS(setZoomActive)(true);
+          // 记录双指起点：以当前平移为基准，后续按 focal 位移更新（双指可移动画面）
+          pinchBase.value = { tx: tx.value, ty: ty.value, fx: e.focalX, fy: e.focalY };
         })
         .onUpdate((e) => {
           scale.value = Math.min(MAX_SCALE, Math.max(MIN_SCALE, savedScale.value * e.scale));
+          const b = pinchBase.value;
+          tx.value = b.tx + (e.focalX - b.fx);
+          ty.value = b.ty + (e.focalY - b.fy);
         })
         .onEnd(() => {
           savedScale.value = scale.value;
+          savedTx.value = tx.value;
+          savedTy.value = ty.value;
         }),
-    [scale, savedScale, zoomVisible],
+    [scale, savedScale, tx, ty, savedTx, savedTy, zoomVisible, pinchBase],
   );
 
   const pan = useMemo(
     () =>
       Gesture.Pan()
         .minPointers(1)
-        // 仅缩放状态下启用单指平移画面（原尺寸时单指用于点击设备）
+        // 单指平移仅限缩放状态；双指移动交给 pinch（focal 位移）
+        .maxPointers(1)
         .enabled(zoomActive)
+        // 缩放状态下单指只在空白区域平移画面：按在设备虚线框内时直接失败，
+        // 让位给设备点击（弹详情）与长按拖动
+        .onTouchesDown((e, manager) => {
+          const t = e.changedTouches[0];
+          if (!t) return;
+          const sx = (t.x - tx.value) / scale.value;
+          const sy = (t.y - ty.value) / scale.value;
+          if (hitTestDevice(sx, sy, devices, width, height)) {
+            manager.fail();
+          }
+        })
         .onUpdate((e) => {
           tx.value = savedTx.value + e.translationX;
           ty.value = savedTy.value + e.translationY;
@@ -376,7 +438,7 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
           savedTx.value = tx.value;
           savedTy.value = ty.value;
         }),
-    [tx, ty, savedTx, savedTy, zoomActive],
+    [tx, ty, savedTx, savedTy, zoomActive, devices, width, height, scale],
   );
 
   /**
@@ -388,44 +450,20 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
     () =>
       Gesture.Pan()
         .activateAfterLongPress(400)
+        .maxPointers(1)
         .onStart((e) => {
           const sx = (e.x - tx.value) / scale.value;
           const sy = (e.y - ty.value) / scale.value;
-          let hitId: string | null = null;
-          let hitX = 0;
-          let hitY = 0;
-          for (let i = devices.length - 1; i >= 0; i -= 1) {
-            const d = devices[i];
-            const xPx = (d.x / 100) * width;
-            const yPx = TOP_PAD + (d.y / 100) * (height - TOP_PAD * 2);
-            let hw = 18;
-            let hh = 18;
-            if (d.type === 'busbar') {
-              const w = Math.min(46, width * 0.42) + 16;
-              hw = w / 2;
-              hh = 13;
-            } else if (d.type === 'switch') {
-              hw = 22;
-              hh = 16;
-            } else if (d.type === 'doubleSwitch') {
-              hw = 22;
-              hh = 20;
-            } else if (d.type === 'doubleTransformer') {
-              hw = 22;
-              hh = 28;
-            } else if (d.type === 'transformer') {
-              hw = 18;
-              hh = 24;
-            }
-            if (sx >= xPx - hw && sx <= xPx + hw && sy >= yPx - hh && sy <= yPx + hh) {
-              hitId = d.id;
-              hitX = d.x;
-              hitY = d.y;
-              break;
-            }
-          }
+          const hitId = hitTestDevice(sx, sy, devices, width, height);
           if (hitId) {
-            dragSV.value = { id: hitId, x0: hitX, y0: hitY };
+            let d0 = devices[0];
+            for (let i = 0; i < devices.length; i += 1) {
+              if (devices[i].id === hitId) {
+                d0 = devices[i];
+                break;
+              }
+            }
+            dragSV.value = { id: hitId, x0: d0.x, y0: d0.y };
           }
         })
         .onUpdate((e) => {
