@@ -14,7 +14,7 @@
  */
 import React, { useCallback, useMemo, useState } from 'react';
 import { View, Text, StyleSheet, useWindowDimensions, Pressable } from 'react-native';
-import Svg, { G, Line, Rect, Circle, Polyline, Text as SvgText } from 'react-native-svg';
+import Svg, { G, Line, Rect, Circle, Path, Text as SvgText } from 'react-native-svg';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   useSharedValue,
@@ -159,6 +159,146 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
     [energized],
   );
 
+  /**
+   * 连线几何：把每条边展开为折线，并做全量交叉检测。
+   * 垂直段 × 水平段相交时，后绘制的边在交点画拱桥弧（跨线），
+   * 另一条线保持连续——用"跨线"方式明确表示两线只是相交而非连接。
+   */
+  const edgeGeoms = useMemo(() => {
+    const r2 = (v: number) => Math.round(v * 10) / 10;
+    const ARC = 3.5; // 拱桥弧半径
+    const EPS = 4.5; // 忽略距段端点过近的接触（相邻边共享端点不算交叉）
+    const ptsList: { x: number; y: number }[][] = [];
+    const geoms: { id: string; on: boolean }[] = [];
+    for (const { from, to, idx, cnt, port, toIdx, toCnt } of edges) {
+      const on = isOn(to);
+      geoms.push({ id: `${from.id}_${to.id}`, on });
+      let x1: number;
+      let y1: number;
+      if (from.type === 'doubleSwitch') {
+        const tapX = cnt > 1 ? -9 + (idx / (cnt - 1)) * 18 : 0;
+        x1 = px(from.x) + tapX;
+        y1 = py(from.y) - 16;
+      } else if (from.type === 'doubleTransformer') {
+        // 双出线变压器出线端口：出线1（左 x-6.5）/出线2（右 x+6.5），引线底部 y+22
+        const portX = port === '2' ? 6.5 : -6.5;
+        const startOffset = cnt > 1 ? (idx - (cnt - 1) / 2) * 6 : 0;
+        x1 = px(from.x) + portX + startOffset;
+        y1 = py(from.y) + 22;
+      } else {
+        const startOffset = cnt > 1 ? (idx - (cnt - 1) / 2) * 8 : 0;
+        x1 = px(from.x) + startOffset;
+        y1 = py(from.y) + (from.type === 'switch' ? 14 : 8);
+      }
+      const toOffset = toCnt > 1 ? (toIdx - (toCnt - 1) / 2) * 8 : 0;
+      const x2 = px(to.x) + toOffset;
+      const y2 =
+        to.type === 'doubleSwitch'
+          ? py(to.y) + 16
+          : py(to.y) - (to.type === 'switch' || to.type === 'doubleTransformer' ? 24 : 10);
+      const sameX = Math.abs(x1 - x2) < 4;
+      let pts: { x: number; y: number }[];
+      if (sameX) {
+        pts = [
+          { x: x1, y: y1 },
+          { x: x2, y: y2 },
+        ];
+      } else {
+        const baseMid = (y1 + y2) / 2;
+        const spread = cnt > 1 ? 7 : 0;
+        const midY = baseMid + (idx - (cnt - 1) / 2) * spread;
+        pts = [
+          { x: x1, y: y1 },
+          { x: x1, y: midY },
+          { x: x2, y: midY },
+          { x: x2, y: y2 },
+        ];
+      }
+      ptsList.push(pts);
+    }
+    // 段列表
+    const segs: { ei: number; si: number; x1: number; y1: number; x2: number; y2: number; horiz: boolean }[] = [];
+    ptsList.forEach((pts, ei) => {
+      for (let si = 0; si < pts.length - 1; si++) {
+        const a = pts[si];
+        const b = pts[si + 1];
+        segs.push({ ei, si, x1: a.x, y1: a.y, x2: b.x, y2: b.y, horiz: Math.abs(a.y - b.y) < 0.01 });
+      }
+    });
+    // 交叉检测（仅 垂直×水平 产生十字交叉）
+    const crosses: { si: number; x: number; y: number }[][] = ptsList.map(() => []);
+    for (let i = 0; i < segs.length; i++) {
+      for (let j = i + 1; j < segs.length; j++) {
+        const a = segs[i];
+        const b = segs[j];
+        if (a.ei === b.ei) continue;
+        let xp = 0;
+        let yp = 0;
+        let hit = false;
+        if (a.horiz && !b.horiz) {
+          xp = b.x1;
+          yp = a.y1;
+          hit =
+            xp > Math.min(a.x1, a.x2) + EPS &&
+            xp < Math.max(a.x1, a.x2) - EPS &&
+            yp > Math.min(b.y1, b.y2) + EPS &&
+            yp < Math.max(b.y1, b.y2) - EPS;
+        } else if (!a.horiz && b.horiz) {
+          xp = a.x1;
+          yp = b.y1;
+          hit =
+            xp > Math.min(b.x1, b.x2) + EPS &&
+            xp < Math.max(b.x1, b.x2) - EPS &&
+            yp > Math.min(a.y1, a.y2) + EPS &&
+            yp < Math.max(a.y1, a.y2) - EPS;
+        } else {
+          hit = false;
+        }
+        if (hit) {
+          // 后绘制的边（索引大者）在交点画拱桥跨线
+          const jumper = a.ei > b.ei ? a : b;
+          crosses[jumper.ei].push({ si: jumper.si, x: xp, y: yp });
+        }
+      }
+    }
+    // 组装 Path（含拱桥弧）
+    return geoms.map((g, ei) => {
+      const pts = ptsList[ei];
+      const cs = crosses[ei].sort((p, q) => p.si - q.si || (p.x + p.y) - (q.x + q.y));
+      let d = `M ${r2(pts[0].x)} ${r2(pts[0].y)}`;
+      for (let si = 0; si < pts.length - 1; si++) {
+        const a = pts[si];
+        const b = pts[si + 1];
+        const horiz = Math.abs(a.y - b.y) < 0.01;
+        const onSeg = cs.filter((c) => c.si === si);
+        if (onSeg.length === 0) {
+          d += ` L ${r2(b.x)} ${r2(b.y)}`;
+        } else if (horiz) {
+          // 水平段：拱桥向上凸（sweep 依方向取 0/1）
+          const dir = b.x >= a.x ? 1 : -1;
+          const sweep = dir === 1 ? 0 : 1;
+          const sorted = [...onSeg].sort((p, q) => (dir === 1 ? p.x - q.x : q.x - p.x));
+          for (const c of sorted) {
+            d += ` L ${r2(c.x - dir * ARC)} ${r2(a.y)}`;
+            d += ` A ${ARC} ${ARC} 0 0 ${sweep} ${r2(c.x + dir * ARC)} ${r2(a.y)}`;
+          }
+          d += ` L ${r2(b.x)} ${r2(b.y)}`;
+        } else {
+          // 垂直段：拱桥向右凸
+          const dir = b.y >= a.y ? 1 : -1;
+          const sweep = dir === 1 ? 0 : 1;
+          const sorted = [...onSeg].sort((p, q) => (dir === 1 ? p.y - q.y : q.y - p.y));
+          for (const c of sorted) {
+            d += ` L ${r2(a.x)} ${r2(c.y - dir * ARC)}`;
+            d += ` A ${ARC} ${ARC} 0 0 ${sweep} ${r2(a.x)} ${r2(c.y + dir * ARC)}`;
+          }
+          d += ` L ${r2(b.x)} ${r2(b.y)}`;
+        }
+      }
+      return { id: g.id, on: g.on, d };
+    });
+  }, [edges, px, py, isOn]);
+
   // ==================== 缩放与平移（地图式） ====================
   const scale = useSharedValue(1);
   const savedScale = useSharedValue(1);
@@ -271,7 +411,7 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
     // 标签再上移一层，避免遮住接线端
     const isTall = d.type === 'switch' || d.type === 'doubleSwitch' || d.type === 'doubleTransformer';
     const codeY = above ? y - (isTall ? 28 : 16) : y + (isTall ? 30 : 24);
-    const codeW = textWidth(d.code, 11) + 8;
+    const codeW = textWidth(d.code, 10) + 8;
     // 保持底板完整落在画布内：靠左/靠右时整体平移
     const halfW = codeW / 2;
     const minX = halfW + 2;
@@ -280,8 +420,8 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
     // 图中只显示设备编码，不显示名称（名称可在点击详情中查看）
     return (
       <G key={`lbl_${d.id}`} pointerEvents="none">
-        <Rect x={cx - codeW / 2} y={codeY - 13} width={codeW} height={16} rx={3} fill={LABEL_BG} />
-        <SvgText x={cx} y={codeY} fontSize={11} fontWeight="bold" fill={COLOR_LABEL} textAnchor="middle">
+        <Rect x={cx - codeW / 2} y={codeY - 12} width={codeW} height={14} rx={3} fill={LABEL_BG} />
+        <SvgText x={cx} y={codeY} fontSize={10} fontWeight="bold" fill={COLOR_LABEL} textAnchor="middle">
           {d.code}
         </SvgText>
       </G>
@@ -291,25 +431,25 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
   /** 点击热区：淡虚线框出设备可点击范围，范围内点击弹出设备详情 */
   const DASH = '#B0BEC5';
   const DASH_PROPS = { stroke: DASH, strokeWidth: 1.2, strokeDasharray: '5 4' } as const;
-  const hitArea = (d: ElectricalDevice, x: number, y: number) => {
+  const hitArea = (d: ElectricalDevice, x: number, y: number, onPress: () => void) => {
     if (d.type === 'busbar') {
       const w = Math.min(46, width * 0.42) + 16;
-      return <Rect x={x - w / 2} y={y - 13} width={w} height={26} rx={4} fill="transparent" {...DASH_PROPS} />;
+      return <Rect x={x - w / 2} y={y - 13} width={w} height={26} rx={4} fill="transparent" {...DASH_PROPS} onPress={onPress} />;
     }
     if (d.type === 'switch') {
-      return <Rect x={x - 22} y={y - 16} width={44} height={32} rx={6} fill="transparent" {...DASH_PROPS} />;
+      return <Rect x={x - 22} y={y - 16} width={44} height={32} rx={6} fill="transparent" {...DASH_PROPS} onPress={onPress} />;
     }
     if (d.type === 'doubleSwitch') {
-      return <Rect x={x - 22} y={y - 20} width={44} height={40} rx={8} fill="transparent" {...DASH_PROPS} />;
+      return <Rect x={x - 22} y={y - 20} width={44} height={40} rx={8} fill="transparent" {...DASH_PROPS} onPress={onPress} />;
     }
     if (d.type === 'doubleTransformer') {
-      return <Rect x={x - 22} y={y - 28} width={44} height={56} rx={8} fill="transparent" {...DASH_PROPS} />;
+      return <Rect x={x - 22} y={y - 28} width={44} height={56} rx={8} fill="transparent" {...DASH_PROPS} onPress={onPress} />;
     }
     if (d.type === 'transformer') {
-      return <Rect x={x - 18} y={y - 24} width={36} height={48} rx={8} fill="transparent" {...DASH_PROPS} />;
+      return <Rect x={x - 18} y={y - 24} width={36} height={48} rx={8} fill="transparent" {...DASH_PROPS} onPress={onPress} />;
     }
     // load
-    return <Rect x={x - 18} y={y - 18} width={36} height={36} rx={10} fill="transparent" {...DASH_PROPS} />;
+    return <Rect x={x - 18} y={y - 18} width={36} height={36} rx={10} fill="transparent" {...DASH_PROPS} onPress={onPress} />;
   };
 
   return (
@@ -340,65 +480,18 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
               {/* 连线（上游 → 下游）：优先竖直布置，竖直无法排布时使用直角折线。
                   同一上游多条连线：起点从上游图符底部按序错开，水平段高度再错开，
                   彻底避免多条线重合到一块 */}
-              {edges.map(({ from, to, idx, cnt, port, toIdx, toCnt }) => {
-                const on = isOn(to);
-                // 上游端：普通设备从图符底部按序错开引出；
-                // 开关为垂直上下两端接线，从下端（底部）引出；
-                // 双切开关作为上游时，下游连线分别接到触点1（左）/触点2（右），
-                // 下游多于 2 个时在触点1~触点2 之间按比例插值，避免重叠；
-                // 双出线变压器作为上游时，下游连线分别接出线1（左下）/出线2（右下），
-                // 同一出线多条连线按序错开
-                let x1: number;
-                let y1: number;
-                if (from.type === 'doubleSwitch') {
-                  const tapX = cnt > 1 ? -9 + (idx / (cnt - 1)) * 18 : 0;
-                  x1 = px(from.x) + tapX;
-                  y1 = py(from.y) - 16;
-                } else if (from.type === 'doubleTransformer') {
-                  const portX = port === '2' ? 10 : -10;
-                  const startOffset = cnt > 1 ? (idx - (cnt - 1) / 2) * 6 : 0;
-                  x1 = px(from.x) + portX + startOffset;
-                  y1 = py(from.y) + 24;
-                } else {
-                  const startOffset = cnt > 1 ? (idx - (cnt - 1) / 2) * 8 : 0;
-                  x1 = px(from.x) + startOffset;
-                  y1 = py(from.y) + (from.type === 'switch' ? 14 : 8);
-                }
-                // 下游端：开关接上端（顶部）；双切开关接触点3（底部）；
-                // 双出线变压器接上部触点（顶部）；
-                // 多上游设备在接入点按序水平错开，避免多条进线在设备顶部重合
-                const toOffset = toCnt > 1 ? (toIdx - (toCnt - 1) / 2) * 8 : 0;
-                const x2 = px(to.x) + toOffset;
-                const y2 =
-                  to.type === 'doubleSwitch'
-                    ? py(to.y) + 16
-                    : py(to.y) - (to.type === 'switch' || to.type === 'doubleTransformer' ? 24 : 10);
-                const sameX = Math.abs(x1 - x2) < 4;
-                let points: string;
-                if (sameX) {
-                  // 同一列：直接竖直连线
-                  points = `${x1},${y1} ${x2},${y2}`;
-                } else {
-                  // 不同列：直角折线（先竖直 → 水平 → 再竖直）。
-                  // 同一上游多条连线时，水平段按序错开，避免线条重合到一块
-                  const baseMid = (y1 + y2) / 2;
-                  const spread = cnt > 1 ? 7 : 0;
-                  const midY = baseMid + (idx - (cnt - 1) / 2) * spread;
-                  points = `${x1},${y1} ${x1},${midY} ${x2},${midY} ${x2},${y2}`;
-                }
-                return (
-                  <Polyline
-                    key={`${from.id}_${to.id}`}
-                    points={points}
-                    fill="none"
-                    stroke={on ? COLOR_ON : COLOR_EDGE}
-                    strokeWidth={2.5}
-                    strokeDasharray={on ? undefined : '5 4'}
-                    strokeLinejoin="round"
-                    strokeLinecap="round"
-                  />
-                );
-              })}
+              {edgeGeoms.map((g) => (
+                <Path
+                  key={g.id}
+                  d={g.d}
+                  fill="none"
+                  stroke={g.on ? COLOR_ON : COLOR_EDGE}
+                  strokeWidth={2.5}
+                  strokeDasharray={g.on ? undefined : '5 4'}
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                />
+              ))}
 
               {devices.map((d) => {
                 const x = px(d.x);
@@ -409,8 +502,7 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
                   case 'busbar':
                     return (
                       <G key={d.id}>
-                        <G onPress={() => onDevicePress(d)}>
-                          {hitArea(d, x, y)}
+                        <G>
                           <Rect
                             x={x - Math.min(46, width * 0.42) / 2}
                             y={y - 4.5}
@@ -420,6 +512,7 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
                             fill={color}
                             opacity={0.95}
                           />
+                        {hitArea(d, x, y, () => onDevicePress(d))}
                         </G>
                         {renderLabel(d, x, y)}
                       </G>
@@ -429,8 +522,7 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
                     // 上端垂直导线+叉形静触点，下端垂直导线，中间斜向动臂（合=竖直，分=倾斜）
                     return (
                       <G key={d.id}>
-                        <G onPress={() => onDevicePress(d)}>
-                          {hitArea(d, x, y)}
+                        <G>
                           {/* 上端导线（上游接线端） */}
                           <Line x1={x} y1={y - 14} x2={x} y2={y - 9} stroke={color} strokeWidth={2.5} />
                           {/* 叉形静触点 */}
@@ -448,6 +540,7 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
                           />
                           {/* 下端导线（下游接线端） */}
                           <Line x1={x} y1={y + 6} x2={x} y2={y + 14} stroke={color} strokeWidth={2.5} />
+                        {hitArea(d, x, y, () => onDevicePress(d))}
                         </G>
                         {renderLabel(d, x, y)}
                       </G>
@@ -457,21 +550,21 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
                     // 分别接下游负荷（选择该变压器为上游时确认接入出线1还是出线2）
                     return (
                       <G key={d.id}>
-                        <G onPress={() => onDevicePress(d)}>
-                          {hitArea(d, x, y)}
+                        <G>
                           {/* 上部触点（上游接线端） */}
-                          <Line x1={x} y1={y - 26} x2={x} y2={y - 17} stroke={color} strokeWidth={2.5} />
+                          <Line x1={x} y1={y - 26} x2={x} y2={y - 15} stroke={color} strokeWidth={2.5} />
                           <Circle cx={x} cy={y - 26} r={2.2} fill={color} />
-                          {/* 上部一次绕组线圈 */}
-                          <Circle cx={x} cy={y - 11} r={6.5} stroke={color} strokeWidth={2.2} fill="none" />
-                          {/* 下部出线1 绕组线圈（左） */}
-                          <Circle cx={x - 10} cy={y + 10} r={6.5} stroke={color} strokeWidth={2.2} fill="none" />
-                          <Line x1={x - 10} y1={y + 16.5} x2={x - 10} y2={y + 24} stroke={color} strokeWidth={2.5} />
-                          <Circle cx={x - 10} cy={y + 24} r={2.2} fill={color} />
-                          {/* 下部出线2 绕组线圈（右） */}
-                          <Circle cx={x + 10} cy={y + 10} r={6.5} stroke={color} strokeWidth={2.2} fill="none" />
-                          <Line x1={x + 10} y1={y + 16.5} x2={x + 10} y2={y + 24} stroke={color} strokeWidth={2.5} />
-                          <Circle cx={x + 10} cy={y + 24} r={2.2} fill={color} />
+                          {/* 三绕组线圈交叠：上部一次绕组 + 下部出线1（左）/出线2（右）二次绕组 */}
+                          <Circle cx={x} cy={y - 5} r={7} stroke={color} strokeWidth={2.2} fill="none" />
+                          <Circle cx={x - 6.5} cy={y + 5} r={7} stroke={color} strokeWidth={2.2} fill="none" />
+                          <Circle cx={x + 6.5} cy={y + 5} r={7} stroke={color} strokeWidth={2.2} fill="none" />
+                          {/* 出线1（左）引线 + 接线圆点 */}
+                          <Line x1={x - 6.5} y1={y + 12} x2={x - 6.5} y2={y + 22} stroke={color} strokeWidth={2.5} />
+                          <Circle cx={x - 6.5} cy={y + 22} r={2.2} fill={color} />
+                          {/* 出线2（右）引线 + 接线圆点 */}
+                          <Line x1={x + 6.5} y1={y + 12} x2={x + 6.5} y2={y + 22} stroke={color} strokeWidth={2.5} />
+                          <Circle cx={x + 6.5} cy={y + 22} r={2.2} fill={color} />
+                        {hitArea(d, x, y, () => onDevicePress(d))}
                         </G>
                         {renderLabel(d, x, y)}
                       </G>
@@ -482,8 +575,7 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
                     // 底部公共端基座+触点3 垂直引线，中间 V 形动臂从公共端分叉指向两个静触点。
                     return (
                       <G key={d.id}>
-                        <G onPress={() => onDevicePress(d)}>
-                          {hitArea(d, x, y)}
+                        <G>
                           {/* 触点1（左上）：垂直引线 + 静触点横杠 + 顶部接线圆点 */}
                           <Line x1={x - 9} y1={y - 16} x2={x - 9} y2={y - 7} stroke={color} strokeWidth={2.5} />
                           <Line x1={x - 13} y1={y - 7} x2={x - 5} y2={y - 7} stroke={color} strokeWidth={2.5} />
@@ -498,6 +590,7 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
                           {/* 底部公共端基座 + 触点3 引线（下游/上游接线端） */}
                           <Rect x={x - 3.5} y={y + 2} width={7} height={6} rx={1.5} fill={color} />
                           <Line x1={x} y1={y + 8} x2={x} y2={y + 16} stroke={color} strokeWidth={2.5} />
+                        {hitArea(d, x, y, () => onDevicePress(d))}
                         </G>
                         {renderLabel(d, x, y)}
                       </G>
@@ -506,11 +599,11 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
                     // 电气标准变压器符号：双线圈（两个圆环上下布置，带中间铁芯线）
                     return (
                       <G key={d.id}>
-                        <G onPress={() => onDevicePress(d)}>
-                          {hitArea(d, x, y)}
+                        <G>
                           <Line x1={x} y1={y - 16} x2={x} y2={y + 16} stroke={color} strokeWidth={2} />
                           <Circle cx={x} cy={y - 9} r={8} fill="none" stroke={color} strokeWidth={2.5} />
                           <Circle cx={x} cy={y + 9} r={8} fill="none" stroke={color} strokeWidth={2.5} />
+                        {hitArea(d, x, y, () => onDevicePress(d))}
                         </G>
                         {renderLabel(d, x, y)}
                       </G>
@@ -518,8 +611,7 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
                   case 'load':
                     return (
                       <G key={d.id}>
-                        <G onPress={() => onDevicePress(d)}>
-                          {hitArea(d, x, y)}
+                        <G>
                           <Circle
                             cx={x}
                             cy={y}
@@ -528,6 +620,7 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
                             stroke="#ffffff"
                             strokeWidth={2.5}
                           />
+                        {hitArea(d, x, y, () => onDevicePress(d))}
                         </G>
                         {renderLabel(d, x, y)}
                       </G>

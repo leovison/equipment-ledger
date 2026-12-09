@@ -217,11 +217,11 @@ const LAYER_Y: Record<DeviceType, number> = {
 /** 布局横坐标边界（百分比） */
 const X_MIN = 8;
 const X_MAX = 92;
-/** 同层相邻设备最小间距（百分比） */
-const X_GAP = 13;
-/** 拓扑深度分层：首行 y 与每层行间距（百分比） */
-const DEPTH_Y_START = 4;
-const DEPTH_Y_STEP = 13;
+/** 同层相邻设备最小间距（百分比）；设备多时 autoLayout 会自适应压缩 */
+const X_GAP = 17;
+/** 拓扑深度分层：首行 y 与每层行间距（百分比）；层数多时 autoLayout 会自适应压缩 */
+const DEPTH_Y_START = 6;
+const DEPTH_Y_STEP = 17;
 
 function median(nums: number[]): number {
   const s = [...nums].sort((a, b) => a - b);
@@ -291,7 +291,7 @@ export function autoLayout(devices: ElectricalDevice[]): ElectricalDevice[] {
     const depth = computeDepths(levelDevices);
     const maxDepth = Math.max(...depth.values());
     // 行距自适应：层数多时自动压缩，保证最后一行仍在画布内
-    const depthStep = Math.min(DEPTH_Y_STEP, (88 - DEPTH_Y_START) / Math.max(1, maxDepth));
+    const depthStep = Math.min(DEPTH_Y_STEP, (92 - DEPTH_Y_START) / Math.max(1, maxDepth));
 
     // 记录已放置设备的 x（code -> x），供下游设备参考
     const placedX = new Map<string, number>();
