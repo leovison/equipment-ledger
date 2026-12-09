@@ -13,7 +13,7 @@
  * - 设备文字标签显示在图符上方空白处，带半透明白底板防遮挡
  */
 import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { View, Text, StyleSheet, useWindowDimensions, Pressable } from 'react-native';
+import { View, Text, StyleSheet, useWindowDimensions, Pressable, Modal, ScrollView } from 'react-native';
 import Svg, { G, Line, Rect, Circle, Path, Text as SvgText } from 'react-native-svg';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
@@ -24,7 +24,7 @@ import Animated, {
   runOnJS,
 } from 'react-native-reanimated';
 import type { ElectricalDevice, VoltageLevel } from '../lib/electrical/types';
-import { splitUpstreamRef, upstreamCodeOf } from '../lib/electrical/types';
+import { splitUpstreamRef, upstreamCodeOf, DEVICE_TYPE_NAMES } from '../lib/electrical/types';
 
 const COLOR_ON = '#D32F2F'; // 带电红
 const COLOR_OFF = '#1565C0'; // 停电蓝
@@ -294,6 +294,28 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
       }
       ptsList.push(pts);
     }
+    // 中段水平线重合错开：不同边的水平中段 y 相同且 x 范围重叠时，
+    // 后绘制的边整体下移 7px，避免多根连线水平段完全重合
+    const midSegs: { ei: number; x1: number; x2: number; y: number }[] = [];
+    ptsList.forEach((pts, ei) => {
+      if (pts.length === 4) {
+        const a = pts[1];
+        const b = pts[2];
+        midSegs.push({ ei, x1: Math.min(a.x, b.x), x2: Math.max(a.x, b.x), y: a.y });
+      }
+    });
+    for (let i = 0; i < midSegs.length; i += 1) {
+      for (let j = 0; j < i; j += 1) {
+        const a = midSegs[i];
+        const b = midSegs[j];
+        if (Math.abs(a.y - b.y) < 1 && a.x1 < b.x2 - EPS && b.x1 < a.x2 - EPS) {
+          const dy = 7;
+          ptsList[a.ei][1].y += dy;
+          ptsList[a.ei][2].y += dy;
+          a.y += dy;
+        }
+      }
+    }
     // 段列表
     const segs: { ei: number; si: number; x1: number; y1: number; x2: number; y2: number; horiz: boolean }[] = [];
     ptsList.forEach((pts, ei) => {
@@ -387,6 +409,22 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
   /** 缩放按钮是否显示（1=显示，0=透明隐藏） */
   const zoomVisible = useSharedValue(0);
   const [zoomActive, setZoomActive] = useState(false);
+  /** 画布操作模式：default=常规（点击详情/长按拖动/双指缩放）；pan=移动画布（单指任意位置平移）；moveDevice=选中设备直接拖动 */
+  type ViewMode = 'default' | 'pan' | 'moveDevice';
+  const [viewMode, setViewMode] = useState<ViewMode>('default');
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null);
+  const [pickerVisible, setPickerVisible] = useState(false);
+
+  /** 限制平移范围：保证画布内容始终留在视野内（缩小后内容不会移出视野导致图形消失） */
+  const clampTxTy = useCallback(() => {
+    'worklet';
+    const cw = width * scale.value;
+    const ch = height * scale.value;
+    const minTx = Math.min(0, width - cw);
+    const minTy = Math.min(0, height - ch);
+    tx.value = Math.min(0, Math.max(minTx, tx.value));
+    ty.value = Math.min(0, Math.max(minTy, ty.value));
+  }, [width, height, scale, tx, ty]);
 
   const pinchBase = useSharedValue({ tx: 0, ty: 0, fx: 0, fy: 0 });
   const pinch = useMemo(
@@ -399,29 +437,37 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
           pinchBase.value = { tx: tx.value, ty: ty.value, fx: e.focalX, fy: e.focalY };
         })
         .onUpdate((e) => {
-          scale.value = Math.min(MAX_SCALE, Math.max(MIN_SCALE, savedScale.value * e.scale));
+          const s0 = savedScale.value;
+          const newScale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, s0 * e.scale));
+          const k = newScale / s0;
+          scale.value = newScale;
           const b = pinchBase.value;
-          tx.value = b.tx + (e.focalX - b.fx);
-          ty.value = b.ty + (e.focalY - b.fy);
+          // 围绕视野中心缩放（内容不随缩小移出视野），并叠加双指 focal 位移平移
+          const cx = width / 2;
+          const cy = height / 2;
+          tx.value = cx - (cx - b.tx) * k + (e.focalX - b.fx);
+          ty.value = cy - (cy - b.ty) * k + (e.focalY - b.fy);
+          clampTxTy();
         })
         .onEnd(() => {
           savedScale.value = scale.value;
           savedTx.value = tx.value;
           savedTy.value = ty.value;
         }),
-    [scale, savedScale, tx, ty, savedTx, savedTy, zoomVisible, pinchBase],
+    [scale, savedScale, tx, ty, savedTx, savedTy, zoomVisible, pinchBase, width, height, clampTxTy],
   );
 
   const pan = useMemo(
     () =>
       Gesture.Pan()
         .minPointers(1)
-        // 单指平移仅限缩放状态；双指移动交给 pinch（focal 位移）
+        // 单指平移：缩放状态下空白区域可平移；移动画布模式下任意位置（含未缩放）可平移
         .maxPointers(1)
-        .enabled(zoomActive)
-        // 缩放状态下单指只在空白区域平移画面：按在设备虚线框内时直接失败，
-        // 让位给设备点击（弹详情）与长按拖动
+        .enabled(zoomActive || viewMode === 'pan')
         .onTouchesDown((e, manager) => {
+          // 移动画布模式：任意位置单指都可移动画面
+          if (viewMode === 'pan') return;
+          // 其余模式：单指按在设备虚线框内时不移动画面（让位给设备点击/长按拖动）
           const t = e.changedTouches[0];
           if (!t) return;
           const sx = (t.x - tx.value) / scale.value;
@@ -433,12 +479,13 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
         .onUpdate((e) => {
           tx.value = savedTx.value + e.translationX;
           ty.value = savedTy.value + e.translationY;
+          clampTxTy();
         })
         .onEnd(() => {
           savedTx.value = tx.value;
           savedTy.value = ty.value;
         }),
-    [tx, ty, savedTx, savedTy, zoomActive, devices, width, height, scale],
+    [tx, ty, savedTx, savedTy, zoomActive, viewMode, devices, width, height, scale, clampTxTy],
   );
 
   /**
@@ -449,8 +496,25 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
   const deviceDrag = useMemo(
     () =>
       Gesture.Pan()
-        .activateAfterLongPress(400)
         .maxPointers(1)
+        .onTouchesDown((e, manager) => {
+          // 移动画布模式：禁用设备拖动，画面移动优先
+          if (viewMode === 'pan') {
+            manager.fail();
+            return;
+          }
+          // 选择设备模式：触摸选中设备时立即激活（无需长按即可拖动）
+          if (viewMode === 'moveDevice' && selectedDeviceId) {
+            const t = e.changedTouches[0];
+            if (!t) return;
+            const sx = (t.x - tx.value) / scale.value;
+            const sy = (t.y - ty.value) / scale.value;
+            if (hitTestDevice(sx, sy, devices, width, height) === selectedDeviceId) {
+              manager.activate();
+            }
+          }
+        })
+        .activateAfterLongPress(400)
         .onStart((e) => {
           const sx = (e.x - tx.value) / scale.value;
           const sy = (e.y - ty.value) / scale.value;
@@ -489,7 +553,7 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
         .onFinalize(() => {
           dragSV.value = null;
         }),
-    [devices, width, height, scale, tx, ty, updateDrag, commitDrag],
+    [devices, width, height, scale, tx, ty, updateDrag, commitDrag, viewMode, selectedDeviceId],
   );
 
   const composed = useMemo(
@@ -525,16 +589,35 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
   const zoomIn = useCallback(() => {
     zoomVisible.value = 1;
     runOnJS(setZoomActive)(true);
-    scale.value = Math.min(MAX_SCALE, Math.round(scale.value * 1.25 * 100) / 100);
+    const newScale = Math.min(MAX_SCALE, Math.round(scale.value * 1.25 * 100) / 100);
+    const k = newScale / scale.value;
+    scale.value = newScale;
+    // 围绕视野中心缩放，并限制平移范围
+    const cx = width / 2;
+    const cy = height / 2;
+    tx.value = cx - (cx - tx.value) * k;
+    ty.value = cy - (cy - ty.value) * k;
+    clampTxTy();
     savedScale.value = scale.value;
-  }, [scale, savedScale, zoomVisible]);
+    savedTx.value = tx.value;
+    savedTy.value = ty.value;
+  }, [scale, savedScale, tx, ty, savedTx, savedTy, zoomVisible, width, height, clampTxTy]);
 
   const zoomOut = useCallback(() => {
     zoomVisible.value = 1;
     runOnJS(setZoomActive)(true);
-    scale.value = Math.max(MIN_SCALE, Math.round((scale.value / 1.25) * 100) / 100);
+    const newScale = Math.max(MIN_SCALE, Math.round((scale.value / 1.25) * 100) / 100);
+    const k = newScale / scale.value;
+    scale.value = newScale;
+    const cx = width / 2;
+    const cy = height / 2;
+    tx.value = cx - (cx - tx.value) * k;
+    ty.value = cy - (cy - ty.value) * k;
+    clampTxTy();
     savedScale.value = scale.value;
-  }, [scale, savedScale, zoomVisible]);
+    savedTx.value = tx.value;
+    savedTy.value = ty.value;
+  }, [scale, savedScale, tx, ty, savedTx, savedTy, zoomVisible, width, height, clampTxTy]);
 
   const zoomReset = useCallback(() => {
     scale.value = 1;
@@ -546,6 +629,36 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
     zoomVisible.value = 0;
     runOnJS(setZoomActive)(false);
   }, [scale, savedScale, tx, ty, savedTx, savedTy, zoomVisible]);
+
+  /** 移动画布按钮：进入后单指任意位置可移动画面（未缩放也可），再次点击退出 */
+  const togglePanMode = useCallback(() => {
+    setViewMode((m) => (m === 'pan' ? 'default' : 'pan'));
+    setSelectedDeviceId(null);
+    setPickerVisible(false);
+  }, []);
+
+  /** 选择设备按钮：打开设备选择框；已进入拖动模式时再次点击取消 */
+  const toggleDeviceMode = useCallback(() => {
+    if (viewMode === 'moveDevice') {
+      setViewMode('default');
+      setSelectedDeviceId(null);
+      setPickerVisible(false);
+    } else {
+      setPickerVisible(true);
+    }
+  }, [viewMode]);
+
+  /** 选择设备后进入拖动模式：选中设备无需长按即可拖动 */
+  const pickDevice = useCallback((id: string) => {
+    setSelectedDeviceId(id);
+    setViewMode('moveDevice');
+    setPickerVisible(false);
+  }, []);
+
+  /** 取消设备选择 */
+  const cancelPick = useCallback(() => {
+    setPickerVisible(false);
+  }, []);
 
   if (devices.length === 0) {
     return (
@@ -586,9 +699,9 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
   const DASH = '#B0BEC5';
   const DASH_PROPS = { stroke: DASH, strokeWidth: 1.2, strokeDasharray: '5 4' } as const;
   const hitArea = (d: ElectricalDevice, x: number, y: number, onPress: () => void) => {
-    // 长按拖动刚结束时抑制一次点击，避免松手误弹详情
+    // 长按拖动刚结束时抑制一次点击，避免松手误弹详情；移动画布模式下不弹详情
     const handlePress = () => {
-      if (suppressPressRef.current) return;
+      if (suppressPressRef.current || viewMode === 'pan') return;
       onPress();
     };
     if (d.type === 'busbar') {
@@ -809,7 +922,46 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
             <Text style={styles.zoomBtnText}>复位</Text>
           </Pressable>
         </Animated.View>
+
+        {/* 画布操作按钮：移动画布 / 选择设备直接拖动 */}
+        <View style={styles.modeControls}>
+          <Pressable
+            style={[styles.modeBtn, viewMode === 'pan' && styles.modeBtnActive]}
+            onPress={togglePanMode}
+          >
+            <Text style={styles.modeBtnText}>{viewMode === 'pan' ? '退出移动' : '移动画布'}</Text>
+          </Pressable>
+          <Pressable
+            style={[styles.modeBtn, viewMode === 'moveDevice' && styles.modeBtnActive]}
+            onPress={toggleDeviceMode}
+          >
+            <Text style={styles.modeBtnText}>
+              {viewMode === 'moveDevice' ? '退出拖动' : '选择设备'}
+            </Text>
+          </Pressable>
+        </View>
       </View>
+
+      {/* 设备选择框（单选）：选中后无需长按即可拖动该设备 */}
+      <Modal visible={pickerVisible} transparent animationType="fade" onRequestClose={cancelPick}>
+        <Pressable style={styles.pickerOverlay} onPress={cancelPick}>
+          <View style={styles.pickerCard}>
+            <Text style={styles.pickerTitle}>选择要移动的设备</Text>
+            <ScrollView style={styles.pickerList} showsVerticalScrollIndicator={false}>
+              {devices.map((d) => (
+                <Pressable key={d.id} style={styles.pickerItem} onPress={() => pickDevice(d.id)}>
+                  <Text style={styles.pickerCode}>{d.code}</Text>
+                  <Text style={styles.pickerType}>{DEVICE_TYPE_NAMES[d.type]}</Text>
+                  <Text style={styles.pickerCheck}>{selectedDeviceId === d.id ? '✓' : ''}</Text>
+                </Pressable>
+              ))}
+            </ScrollView>
+            <Pressable style={styles.pickerCancel} onPress={cancelPick}>
+              <Text style={styles.pickerCancelText}>取消</Text>
+            </Pressable>
+          </View>
+        </Pressable>
+      </Modal>
     </View>
   );
 }
@@ -886,6 +1038,90 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 14,
     fontWeight: '800',
+  },
+  modeControls: {
+    position: 'absolute',
+    left: 10,
+    bottom: 10,
+    flexDirection: 'row',
+    gap: 8,
+  },
+  modeBtn: {
+    height: 34,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    backgroundColor: 'rgba(16, 42, 67, 0.78)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modeBtnActive: {
+    backgroundColor: '#1565C0',
+  },
+  modeBtnText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  pickerOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.4)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pickerCard: {
+    width: '84%',
+    maxHeight: '70%',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    padding: 16,
+  },
+  pickerTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: '#263238',
+    marginBottom: 12,
+    textAlign: 'center',
+  },
+  pickerList: {
+    flexGrow: 0,
+  },
+  pickerItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 12,
+    paddingHorizontal: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: '#EEF2F6',
+  },
+  pickerCode: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: '#263238',
+    flex: 1,
+  },
+  pickerType: {
+    fontSize: 13,
+    color: '#627D98',
+    marginRight: 10,
+  },
+  pickerCheck: {
+    fontSize: 16,
+    color: '#1565C0',
+    width: 18,
+    textAlign: 'center',
+  },
+  pickerCancel: {
+    marginTop: 14,
+    height: 40,
+    borderRadius: 8,
+    backgroundColor: '#EEF2F6',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pickerCancelText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#455A64',
   },
   emptyWrap: {
     height: 200,
