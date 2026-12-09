@@ -238,45 +238,42 @@ export function TopologyView({ devices, energized, level, onDevicePress }: Props
     // 标签再上移一层，避免遮住接线端
     const isTall = d.type === 'switch' || d.type === 'doubleSwitch';
     const codeY = above ? y - (isTall ? 28 : 16) : y + (isTall ? 30 : 24);
-    const nameY = above ? y - (isTall ? 42 : 30) : y + (isTall ? 44 : 38);
     const codeW = textWidth(d.code, 11) + 8;
-    const nameW = textWidth(d.name, 9) + 8;
     // 保持底板完整落在画布内：靠左/靠右时整体平移
-    const halfW = Math.max(codeW, nameW) / 2;
+    const halfW = codeW / 2;
     const minX = halfW + 2;
     const maxX = width - halfW - 2;
     const cx = Math.min(maxX, Math.max(minX, x));
+    // 图中只显示设备编码，不显示名称（名称可在点击详情中查看）
     return (
       <G key={`lbl_${d.id}`} pointerEvents="none">
         <Rect x={cx - codeW / 2} y={codeY - 13} width={codeW} height={16} rx={3} fill={LABEL_BG} />
         <SvgText x={cx} y={codeY} fontSize={11} fontWeight="bold" fill={COLOR_LABEL} textAnchor="middle">
           {d.code}
         </SvgText>
-        <Rect x={cx - nameW / 2} y={nameY - 12} width={nameW} height={14} rx={3} fill={LABEL_BG} />
-        <SvgText x={cx} y={nameY} fontSize={9} fill={COLOR_LABEL} textAnchor="middle">
-          {d.name}
-        </SvgText>
       </G>
     );
   };
 
-  /** 透明点击热区：扩大图符可点击区域（放在图符底层，不改变视觉） */
+  /** 点击热区：淡虚线框出设备可点击范围，范围内点击弹出设备详情 */
+  const DASH = '#B0BEC5';
+  const DASH_PROPS = { stroke: DASH, strokeWidth: 1.2, strokeDasharray: '5 4' } as const;
   const hitArea = (d: ElectricalDevice, x: number, y: number) => {
     if (d.type === 'busbar') {
       const w = Math.min(46, width * 0.42) + 16;
-      return <Rect x={x - w / 2} y={y - 13} width={w} height={26} rx={4} fill="transparent" />;
+      return <Rect x={x - w / 2} y={y - 13} width={w} height={26} rx={4} fill="transparent" {...DASH_PROPS} />;
     }
     if (d.type === 'switch') {
-      return <Rect x={x - 22} y={y - 16} width={44} height={32} rx={6} fill="transparent" />;
+      return <Rect x={x - 22} y={y - 16} width={44} height={32} rx={6} fill="transparent" {...DASH_PROPS} />;
     }
     if (d.type === 'doubleSwitch') {
-      return <Rect x={x - 22} y={y - 20} width={44} height={40} rx={8} fill="transparent" />;
+      return <Rect x={x - 22} y={y - 20} width={44} height={40} rx={8} fill="transparent" {...DASH_PROPS} />;
     }
     if (d.type === 'transformer') {
-      return <Rect x={x - 18} y={y - 24} width={36} height={48} rx={8} fill="transparent" />;
+      return <Rect x={x - 18} y={y - 24} width={36} height={48} rx={8} fill="transparent" {...DASH_PROPS} />;
     }
     // load
-    return <Rect x={x - 18} y={y - 18} width={36} height={36} rx={10} fill="transparent" />;
+    return <Rect x={x - 18} y={y - 18} width={36} height={36} rx={10} fill="transparent" {...DASH_PROPS} />;
   };
 
   return (
