@@ -232,6 +232,8 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
    * 松手后 commitDrag 回调 onMoveDevice 持久化（layoutManual 标记后 autoLayout 不再重排）。
    */
   const dragSV = useSharedValue<{ id: string; x0: number; y0: number } | null>(null);
+  /** 设备拖动手势是否已激活（onStart 置 true / onFinalize 置 false）；用于清理"长按高亮后未拖动直接抬起"的残留状态 */
+  const dragActiveSV = useSharedValue(false);
   const [dragOverrides, setDragOverrides] = useState<Record<string, { x: number; y: number }>>({});
   const dragOverridesRef = useRef<Record<string, { x: number; y: number }>>({});
   const suppressPressRef = useRef(false);
@@ -434,9 +436,14 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
   /** 当前正在拖动（长按激活后）的设备：用于浅蓝色背景提示用户可拖动 */
   const [draggingDeviceId, setDraggingDeviceId] = useState<string | null>(null);
 
-  /** 限制平移范围：保证画布内容始终留在视野内（缩小后内容不会移出视野导致图形消失） */
+  /**
+   * 限制平移范围：缩小（scale<1）时保证画布内容不越出视野（缩小后图形不会消失）；
+   * 未缩放/放大（scale>=1）时自由平移（双指平移参照手形工具，可任意移动画面看全图）。
+   */
   const clampTxTy = useCallback(() => {
     'worklet';
+    // scale>=1：内容不小于视野，自由平移不会导致内容消失
+    if (scale.value >= 1) return;
     const cw = width * scale.value;
     const ch = height * scale.value;
     const minTx = Math.min(0, width - cw);
@@ -449,6 +456,8 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
   const pinch = useMemo(
     () =>
       Gesture.Pinch()
+        // 拖动设备期间禁用双指手势，避免与设备拖动指令冲突
+        .enabled(!draggingDeviceId)
         .onStart((e) => {
           zoomVisible.value = 1;
           runOnJS(setZoomActive)(true);
@@ -473,16 +482,17 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
           savedTx.value = tx.value;
           savedTy.value = ty.value;
         }),
-    [scale, savedScale, tx, ty, savedTx, savedTy, zoomVisible, pinchBase, width, height, clampTxTy],
+    [scale, savedScale, tx, ty, savedTx, savedTy, zoomVisible, pinchBase, width, height, clampTxTy, draggingDeviceId],
   );
 
   const pan = useMemo(
     () =>
       Gesture.Pan()
         .minPointers(1)
-        // 单指平移：缩放状态下空白区域可平移；移动画布模式下任意位置（含未缩放）可平移
+        // 单指平移：缩放状态下空白区域可平移；移动画布模式下任意位置（含未缩放）可平移；
+        // 拖动设备期间禁用，避免与设备拖动指令冲突
         .maxPointers(1)
-        .enabled(zoomActive || viewMode === 'pan')
+        .enabled((zoomActive || viewMode === 'pan') && !draggingDeviceId)
         .onTouchesDown((e, manager) => {
           // 手形工具模式：任意位置单指都可移动画面
           if (viewMode === 'pan') return;
@@ -506,50 +516,80 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
           savedTx.value = tx.value;
           savedTy.value = ty.value;
         }),
-    [tx, ty, savedTx, savedTy, zoomActive, viewMode, devices, width, height, scale, clampTxTy],
+    [tx, ty, savedTx, savedTy, zoomActive, viewMode, devices, width, height, scale, clampTxTy, draggingDeviceId],
   );
 
   /**
-   * 长按设备拖动：按下即命中检测并记录拖动起点，长按 400ms 后激活拖动
-   * （未达长按的轻点留给 SVG onPress 弹详情）。
+   * 默认模式长按设备：记录拖动起点并高亮（由 SVG 层 onLongPress 触发，不依赖 RNGH 长按定时器——
+   * activateAfterLongPress 在 RNGH + react-native-svg 组合下不可靠，会与 SVG Pressability 竞争导致永不激活）。
+   */
+  const beginDragFromLongPress = useCallback(
+    (d: ElectricalDevice) => {
+      // 已在拖动/高亮中：忽略重复长按（拖动中手指持续按住可能再次触发 onLongPress）
+      if (draggingDeviceId) return;
+      const pos = dragOverridesRef.current[d.id] ?? { x: d.x, y: d.y };
+      dragSV.value = { id: d.id, x0: pos.x, y0: pos.y };
+      setDraggingDeviceId(d.id);
+    },
+    [dragSV, draggingDeviceId],
+  );
+
+  /**
+   * 长按/选择设备拖动：
+   * - 选择设备模式（moveDevice）：按下选中设备（双坐标系命中检测）立即 manager.activate() 激活拖动，
+   *   无需长按——Pan 未设置 activateAfterLongPress，manager.activate() 会立即生效；
+   * - 默认模式：SVG 层 onLongPress（beginDragFromLongPress）记录拖动起点并高亮，
+   *   手指移动超过 Pan 最小距离后手势激活，进入拖动。
    * 拖动按 GRID 栅格吸附，实时通过 dragOverrides 更新渲染坐标（连线自动跟随），
-   * 松手后回调 onMoveDevice 持久化。缩放/平移状态下坐标均经 toCanvas 中心校正。
+   * 松手后回调 onMoveDevice 持久化。缩放/平移状态下坐标经 toCanvas 中心校正。
    */
   const deviceDrag = useMemo(
     () =>
       Gesture.Pan()
         .maxPointers(1)
         .onTouchesDown((e, manager) => {
+          // 清理上一次长按但未激活拖动（长按高亮后手指直接抬起）的残留高亮/起点：
+          // dragSV 有值但手势从未激活（onStart 未执行），说明高亮残留，清除后恢复画面操作
+          if (dragSV.value && !dragActiveSV.value) {
+            dragSV.value = null;
+            runOnJS(setDraggingDeviceId)(null);
+          }
           // 手形工具模式：禁用设备拖动，画面移动优先
           if (viewMode === 'pan') {
             manager.fail();
             return;
           }
-          const t = e.changedTouches[0];
-          if (!t) return;
-          const sx = toCanvasX(t.x, tx.value, scale.value, width);
-          const sy = toCanvasY(t.y, ty.value, scale.value, height);
-          const hitId = hitTestDevice(sx, sy, devices, width, height);
-          if (!hitId) return;
-          // 命中设备：立即记录拖动起点（长按激活后直接使用，避免二次命中偏差导致拖不动）
-          let d0 = devices[0];
-          for (let i = 0; i < devices.length; i += 1) {
-            if (devices[i].id === hitId) {
-              d0 = devices[i];
-              break;
+          // 选择设备模式：按下选中设备立即激活拖动（无需长按）
+          if (viewMode === 'moveDevice' && selectedDeviceId) {
+            const t = e.changedTouches[0];
+            if (!t) return;
+            // 双坐标系命中检测：RNGH 触摸坐标语义（内容坐标 vs 布局坐标）在不同环境存在差异，
+            // 任一坐标系命中选中设备即激活；只检查选中设备，避免空白区域误触发
+            const hitDirect = hitTestDevice(t.x, t.y, devices, width, height);
+            const hitCanvas = hitTestDevice(
+              toCanvasX(t.x, tx.value, scale.value, width),
+              toCanvasY(t.y, ty.value, scale.value, height),
+              devices,
+              width,
+              height,
+            );
+            if (hitDirect === selectedDeviceId || hitCanvas === selectedDeviceId) {
+              const d0 = devices.find((dev) => dev.id === selectedDeviceId);
+              if (d0) {
+                dragSV.value = { id: selectedDeviceId, x0: d0.x, y0: d0.y };
+                manager.activate();
+              }
             }
+            return;
           }
-          dragSV.value = { id: hitId, x0: d0.x, y0: d0.y };
-          // 选择设备模式：触摸选中设备时立即激活（无需长按即可拖动）
-          if (viewMode === 'moveDevice' && selectedDeviceId && hitId === selectedDeviceId) {
-            manager.activate();
-          }
+          // 默认模式：拖动起点由 SVG 层 onLongPress 设置（beginDragFromLongPress），此处不处理；
+          // 长按后手指移动超过 Pan 最小距离即激活手势进入拖动
         })
-        .activateAfterLongPress(400)
         .onStart(() => {
-          // 已激活拖动：浅蓝色背景提示用户可拖动（拖动起点在 onTouchesDown 已记录）
+          // 已激活拖动：浅蓝色背景提示用户可拖动（拖动起点由 onTouchesDown/onLongPress 设置）
           const st = dragSV.value;
           if (!st) return;
+          dragActiveSV.value = true;
           runOnJS(setDraggingDeviceId)(st.id);
         })
         .onUpdate((e) => {
@@ -574,6 +614,7 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
         })
         .onFinalize(() => {
           dragSV.value = null;
+          dragActiveSV.value = false;
           runOnJS(setDraggingDeviceId)(null);
         }),
     [devices, width, height, scale, tx, ty, updateDrag, commitDrag, viewMode, selectedDeviceId],
@@ -724,32 +765,38 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
   const DASH_ACTIVE = '#29B6F6';
   const DASH_PROPS = { stroke: DASH, strokeWidth: 1.2, strokeDasharray: '5 4' } as const;
   const hitArea = (d: ElectricalDevice, x: number, y: number, onPress: () => void) => {
-    // 长按拖动刚结束时抑制一次点击，避免松手误弹详情；移动画布模式下不弹详情
+    // 长按拖动刚结束时抑制一次点击，避免松手误弹详情；移动画布/选择设备模式下不弹详情
     const handlePress = () => {
-      if (suppressPressRef.current || viewMode === 'pan') return;
+      if (suppressPressRef.current || viewMode === 'pan' || viewMode === 'moveDevice') return;
       onPress();
     };
     const isDragging = draggingDeviceId === d.id || (viewMode === 'moveDevice' && selectedDeviceId === d.id);
     const dragFill = isDragging ? 'rgba(144,202,249,0.45)' : 'rgba(0,0,0,0.01)';
     const dragProps = isDragging ? { stroke: DASH_ACTIVE, strokeWidth: 1.8, strokeDasharray: '5 4' } : DASH_PROPS;
+    // 默认模式长按设备：开始拖动（SVG 层 Pressability 事件，不依赖 RNGH 长按定时器）
+    const longPressProps = {
+      onLongPress: () => {
+        if (viewMode !== 'pan' && viewMode !== 'moveDevice') beginDragFromLongPress(d);
+      },
+    };
     if (d.type === 'busbar') {
       const w = Math.min(46, width * 0.42) + 16;
-      return <Rect x={x - w / 2} y={y - 13} width={w} height={26} rx={4} fill={dragFill} {...dragProps} onPress={handlePress} />;
+      return <Rect x={x - w / 2} y={y - 13} width={w} height={26} rx={4} fill={dragFill} {...dragProps} onPress={handlePress} {...longPressProps} />;
     }
     if (d.type === 'switch') {
-      return <Rect x={x - 22} y={y - 16} width={44} height={32} rx={6} fill={dragFill} {...dragProps} onPress={handlePress} />;
+      return <Rect x={x - 22} y={y - 16} width={44} height={32} rx={6} fill={dragFill} {...dragProps} onPress={handlePress} {...longPressProps} />;
     }
     if (d.type === 'doubleSwitch') {
-      return <Rect x={x - 22} y={y - 20} width={44} height={40} rx={8} fill={dragFill} {...dragProps} onPress={handlePress} />;
+      return <Rect x={x - 22} y={y - 20} width={44} height={40} rx={8} fill={dragFill} {...dragProps} onPress={handlePress} {...longPressProps} />;
     }
     if (d.type === 'doubleTransformer') {
-      return <Rect x={x - 22} y={y - 28} width={44} height={56} rx={8} fill={dragFill} {...dragProps} onPress={handlePress} />;
+      return <Rect x={x - 22} y={y - 28} width={44} height={56} rx={8} fill={dragFill} {...dragProps} onPress={handlePress} {...longPressProps} />;
     }
     if (d.type === 'transformer') {
-      return <Rect x={x - 18} y={y - 24} width={36} height={48} rx={8} fill={dragFill} {...dragProps} onPress={handlePress} />;
+      return <Rect x={x - 18} y={y - 24} width={36} height={48} rx={8} fill={dragFill} {...dragProps} onPress={handlePress} {...longPressProps} />;
     }
     // load
-    return <Rect x={x - 18} y={y - 18} width={36} height={36} rx={10} fill={dragFill} {...dragProps} onPress={handlePress} />;
+    return <Rect x={x - 18} y={y - 18} width={36} height={36} rx={10} fill={dragFill} {...dragProps} onPress={handlePress} {...longPressProps} />;
   };
 
   return (
