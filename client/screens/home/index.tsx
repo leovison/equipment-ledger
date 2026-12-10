@@ -1,9 +1,9 @@
 /**
- * 首页：电气负载分析与显示系统
+ * 首页：电气负载分析与显示系统 - 拓扑图
  * - 10kV / 400V 拓扑单线图（母线红/蓝线、负荷红/绿指示灯）
- * - 点击母线/设备进行停送电，点击母线停电后给出失电清单
- * - 按柜号排序的设备网格清单（编码、名称）
- * - 入口：导入清单、失电清单、详情页
+ * - 双击设备弹出设备详情（停电/送电/详情页）
+ * - 按下设备直接拖动（Visio 式）；双指缩放；手形工具平移
+ * - 管理功能（修改/导入/失电清单/设备列表）在「管理」标签
  */
 import React, { useCallback, useMemo, useState } from 'react';
 import {
@@ -27,7 +27,6 @@ import {
   computeEnergized,
   toggleDevicePower,
   filterByVoltage,
-  sortByCabinet,
   countStatus,
 } from '../../lib/electrical/topology';
 import { autoLayout } from '../../lib/electrical/parser';
@@ -57,12 +56,6 @@ export default function HomeScreen() {
     return autoLayout(devices);
   }, [data, level]);
 
-  /** 设备清单仍按柜号排序展示 */
-  const sortedDevices = useMemo(() => {
-    if (!data) return [];
-    return sortByCabinet(filterByVoltage(data.devices, level));
-  }, [data, level]);
-
   const energized = useMemo(() => {
     if (!data) return new Map<string, boolean>();
     return computeEnergized(data.devices);
@@ -73,7 +66,7 @@ export default function HomeScreen() {
     return countStatus(data.devices, level);
   }, [data, level]);
 
-  /** 长按拖动设备结束：持久化手动坐标（layoutManual 标记后 autoLayout 不再重排） */
+  /** 拖动设备结束：持久化手动坐标（layoutManual 标记后 autoLayout 不再重排） */
   const moveDevice = useCallback(
     (device: ElectricalDevice, x: number, y: number) => {
       if (!data) return;
@@ -112,7 +105,6 @@ export default function HomeScreen() {
     },
     [data, energized, router],
   );
-
 
   const handleDevicePress = useCallback(
     (device: ElectricalDevice) => {
@@ -186,62 +178,8 @@ export default function HomeScreen() {
           />
         </View>
 
-        {/* 图形下方操作按钮：修改 / 导入 / 失电清单 */}
-        <View style={styles.actionRow}>
-          <Pressable
-            style={[styles.actionBtn, styles.actionBtnEdit]}
-            onPress={() => router.push('/edit', { level })}
-          >
-            <Text style={[styles.actionBtnText, styles.actionBtnTextEdit]}>修改</Text>
-          </Pressable>
-          <Pressable style={styles.actionBtn} onPress={() => router.push('/import-data', {})}>
-            <Text style={styles.actionBtnText}>导入</Text>
-          </Pressable>
-          <Pressable style={styles.actionBtn} onPress={() => router.push('/loss-list', {})}>
-            <Text style={styles.actionBtnText}>失电清单</Text>
-          </Pressable>
-        </View>
-
-        {/* 设备网格清单（按柜号排序） */}
-        <View style={styles.listHeader}>
-          <Text style={styles.listTitle}>{level} 间隔设备清单（按柜号排序）</Text>
-          <Text style={styles.listCount}>共 {sortedDevices.length} 台</Text>
-        </View>
-        {sortedDevices.length === 0 ? (
-          <View style={styles.emptyCard}>
-            <Text style={styles.emptyText}>暂无设备，请点击右上角「导入」加载台账清单</Text>
-          </View>
-        ) : (
-          <View style={styles.grid}>
-            {sortedDevices.map((d) => {
-              const on = energized.get(d.id) === true;
-              return (
-                <Pressable
-                  key={d.id}
-                  style={styles.gridItem}
-                  onPress={() => handleDevicePress(d)}
-                >
-                  <View style={[styles.gridStatusDot, { backgroundColor: on ? '#D32F2F' : '#43A047' }]} />
-                  <Text style={styles.gridCode} numberOfLines={1}>
-                    {d.code}
-                  </Text>
-                  <Text style={styles.gridName} numberOfLines={1}>
-                    {d.name}
-                  </Text>
-                  <View style={styles.gridMetaRow}>
-                    <Text style={styles.gridType}>{DEVICE_TYPE_NAMES[d.type]}</Text>
-                    <Text style={styles.gridCabinet} numberOfLines={1}>
-                      柜号 {d.cabinetNo ?? '—'}
-                    </Text>
-                  </View>
-                </Pressable>
-              );
-            })}
-          </View>
-        )}
-
         <Text style={styles.tip}>
-          提示：点击拓扑图中的母线/开关/变压器/负荷可进行停送电操作或查看详情；母线停电后下游设备将自动失电，并可查看失电清单。
+          提示：双击拓扑图中的母线/开关/变压器/负荷可查看设备详情（停电/送电/详情页）；按下设备可直接拖动调整位置；双指缩放、手形工具平移画布。修改台账、导入清单、失电清单及设备列表请在底部「管理」标签操作。
         </Text>
       </ScrollView>
     </Screen>
@@ -256,22 +194,6 @@ const styles = StyleSheet.create({
   },
   title: { fontSize: 18, fontWeight: '800', color: '#102A43' },
   subtitle: { fontSize: 12, color: '#627D98', marginTop: 4, lineHeight: 16 },
-  actionRow: { flexDirection: 'row', gap: 10, marginTop: 12 },
-  actionBtn: {
-    flex: 1,
-    alignItems: 'center',
-    paddingVertical: 11,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#BCCCDC',
-    backgroundColor: '#F0F4F8',
-  },
-  actionBtnEdit: {
-    backgroundColor: '#102A43',
-    borderColor: '#102A43',
-  },
-  actionBtnText: { fontSize: 14, fontWeight: '700', color: '#334E68' },
-  actionBtnTextEdit: { color: '#FFFFFF' },
   tabs: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -308,50 +230,5 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     overflow: 'hidden',
   },
-  listHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginTop: 20,
-    marginBottom: 8,
-  },
-  listTitle: { fontSize: 15, fontWeight: '700', color: '#102A43' },
-  listCount: { fontSize: 12, color: '#829AB1' },
-  grid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 10,
-  },
-  gridItem: {
-    width: '48%',
-    backgroundColor: '#F7FAFC',
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#E4EAF0',
-    padding: 12,
-    position: 'relative',
-  },
-  gridStatusDot: {
-    position: 'absolute',
-    top: 12,
-    right: 12,
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-  },
-  gridCode: { fontSize: 15, fontWeight: '800', color: '#102A43', paddingRight: 18 },
-  gridName: { fontSize: 12, color: '#486581', marginTop: 3 },
-  gridMetaRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 8, gap: 6 },
-  gridType: { fontSize: 11, color: '#829AB1', backgroundColor: '#E4EAF0', borderRadius: 6, paddingHorizontal: 6, paddingVertical: 2 },
-  gridCabinet: { fontSize: 11, color: '#627D98', fontWeight: '600', flexShrink: 1 },
-  emptyCard: {
-    backgroundColor: '#F7FAFC',
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#E4EAF0',
-    padding: 24,
-    alignItems: 'center',
-  },
-  emptyText: { fontSize: 13, color: '#829AB1' },
   tip: { marginTop: 20, fontSize: 11, color: '#829AB1', lineHeight: 16 },
 });

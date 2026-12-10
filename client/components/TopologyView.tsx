@@ -9,7 +9,8 @@
  * 交互：
  * - 捏合/双指拖动：地图式缩放平移（1x~4x）
  * - 右上角按钮：放大 / 缩小 / 复位
- * - 点击图符：弹出停电/送电/详情操作
+ * - 双击图符：弹出设备详情（停电/送电/详情页操作）
+ * - 按下图符直接拖动（Visio 式）；手形工具模式下任意位置单指平移画布
  * - 设备文字标签显示在图符上方空白处，带半透明白底板防遮挡
  */
 import React, { useCallback, useMemo, useRef, useState } from 'react';
@@ -35,62 +36,20 @@ const COLOR_LABEL = '#37474F';
 const LABEL_BG = 'rgba(255,255,255,0.88)';
 
 /**
- * 设备命中检测（worklet）：把画布坐标 (sx, sy)（已扣除平移/缩放）与各设备图符矩形比较，
- * 命中则返回设备 id；命中范围与各图符尺寸一致（含虚线框可点击范围）。
+ * 设备命中热区尺寸（与 SVG 虚线框 hitArea 一致）。
+ * 命中层使用 RN 布局 View（绝对定位矩形）+ 独立 GestureDetector 实现，
+ * 触摸命中由布局位置保证，与 RNGH 触摸坐标语义无关，彻底消除画布级命中检测的坐标歧义。
  */
-function hitTestDevice(
-  sx: number,
-  sy: number,
-  devices: ElectricalDevice[],
-  width: number,
-  height: number,
-): string | null {
-  'worklet';
-  for (let i = devices.length - 1; i >= 0; i -= 1) {
-    const d = devices[i];
-    const xPx = (d.x / 100) * width;
-    const yPx = TOP_PAD + (d.y / 100) * (height - TOP_PAD * 2);
-    let hw = 18;
-    let hh = 18;
-    if (d.type === 'busbar') {
-      const w = Math.min(46, width * 0.42) + 16;
-      hw = w / 2;
-      hh = 13;
-    } else if (d.type === 'switch') {
-      hw = 22;
-      hh = 16;
-    } else if (d.type === 'doubleSwitch') {
-      hw = 22;
-      hh = 20;
-    } else if (d.type === 'doubleTransformer') {
-      hw = 22;
-      hh = 28;
-    } else if (d.type === 'transformer') {
-      hw = 18;
-      hh = 24;
-    }
-    if (sx >= xPx - hw && sx <= xPx + hw && sy >= yPx - hh && sy <= yPx + hh) {
-      return d.id;
-    }
+function hitSizeFor(d: ElectricalDevice, width: number): { w: number; h: number } {
+  if (d.type === 'busbar') {
+    const w = Math.min(46, width * 0.42) + 16;
+    return { w, h: 26 };
   }
-  return null;
-}
-
-/**
- * 触摸坐标 → 画布内容坐标（worklet）。
- * GestureDetector 附加视图带有 transform: translate(tx,ty) 后 scale(s)（缩放围绕视图中心），
- * 触摸事件坐标是相对未变换视图布局的坐标，需先减平移、除缩放，并校正"先平移后缩放"的中心偏移：
- *   C = (P - t)/s + c*(1 - 1/s)，c = 视图中心
- */
-function toCanvasX(e: number, tx: number, scale: number, width: number): number {
-  'worklet';
-  const cx = width / 2;
-  return (e - tx) / scale + cx * (1 - 1 / scale);
-}
-function toCanvasY(e: number, ty: number, scale: number, height: number): number {
-  'worklet';
-  const cy = height / 2;
-  return (e - ty) / scale + cy * (1 - 1 / scale);
+  if (d.type === 'switch') return { w: 44, h: 32 };
+  if (d.type === 'doubleSwitch') return { w: 44, h: 40 };
+  if (d.type === 'doubleTransformer') return { w: 44, h: 56 };
+  if (d.type === 'transformer') return { w: 36, h: 48 };
+  return { w: 36, h: 36 }; // load
 }
 
 interface Props {
@@ -98,9 +57,9 @@ interface Props {
   energized: Map<string, boolean>;
   /** 电压等级（用于图例与标题） */
   level: VoltageLevel;
-  /** 点击设备回调（返回该设备） */
+  /** 双击设备回调（返回该设备） */
   onDevicePress: (device: ElectricalDevice) => void;
-  /** 长按拖动设备结束回调（新坐标，百分比；父组件持久化后设备坐标随连线更新） */
+  /** 拖动设备结束回调（新坐标，百分比；父组件持久化后设备坐标随连线更新） */
   onMoveDevice?: (device: ElectricalDevice, x: number, y: number) => void;
 }
 
@@ -109,7 +68,7 @@ const TOP_PAD = 28;
 const MIN_SCALE = 0.5;
 /** 设备拖动时的栅格步长（百分比）：移动按栅格吸附，便于对齐 */
 const GRID = 2;
-/** 点击/拖动区分阈值（屏幕像素）：按下设备后位移小于该值视为点击（弹详情），大于等于视为拖动 */
+/** 点击/拖动区分阈值（屏幕像素）：按下设备后位移小于该值视为点击（参与双击检测），大于等于视为拖动 */
 const TAP_DRAG_THRESHOLD = 8;
 const MAX_SCALE = 4;
 /** 每个设备横向槽位最小像素宽度（设备多时画布自动扩展，避免标签/线条重叠） */
@@ -234,8 +193,10 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
    * 松手后 commitDrag 回调 onMoveDevice 持久化（layoutManual 标记后 autoLayout 不再重排）。
    */
   const dragSV = useSharedValue<{ id: string; x0: number; y0: number } | null>(null);
-  /** 设备拖动手势是否已激活（onStart 置 true / onFinalize 置 false）；用于清理"长按高亮后未拖动直接抬起"的残留状态 */
+  /** 设备拖动手势是否已激活（onStart 置 true / onFinalize 置 false）；用于区分"纯点击未激活"与"已激活拖动" */
   const dragActiveSV = useSharedValue(false);
+  /** 双击检测：记录上一次点击 { id, time }，350ms 内同设备再次点击判定为双击弹详情 */
+  const lastTapRef = useRef<{ id: string; time: number } | null>(null);
   const [dragOverrides, setDragOverrides] = useState<Record<string, { x: number; y: number }>>({});
   const dragOverridesRef = useRef<Record<string, { x: number; y: number }>>({});
 
@@ -479,6 +440,95 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
     [scale, savedScale, tx, ty, savedTx, savedTy, zoomVisible, pinchBase, width, height, clampTxTy, draggingDeviceId],
   );
 
+  /**
+   * 点击候选（双击检测）：350ms 内同设备第二次点击视为双击 → 弹出设备详情；
+   * 单击仅记录时间戳，不弹窗（双击弹详情）。
+   */
+  const handleTapCandidate = useCallback(
+    (id: string) => {
+      const now = Date.now();
+      const last = lastTapRef.current;
+      if (last && last.id === id && now - last.time <= 350) {
+        lastTapRef.current = null;
+        const d = devices.find((dev) => dev.id === id);
+        if (d) onDevicePress(d);
+      } else {
+        lastTapRef.current = { id, time: now };
+      }
+    },
+    [devices, onDevicePress],
+  );
+
+  /**
+   * 设备拖动（Visio 式：按下即拖，松手落位）——每设备独立手势层：
+   * - 每个设备一个独立 Pan 手势 + 独立 GestureDetector，挂在该设备的透明命中 View 上；
+   *   触摸命中由 RN 布局位置保证（设备 View 的绝对定位矩形即热区），
+   *   不再依赖画布级命中检测（消除 RNGH 触摸坐标语义差异导致的真机失效）。
+   * - 按下即激活：onTouchesDown 里 manager.activate()（立即激活，无需移动）；
+   *   minDistance(0) 双保险：activate 不可用时首次移动（0 距离）即激活。
+   * - 手形工具模式：manager.fail() 让位给画面平移（画布 pan 通过
+   *   requireExternalGestureToFail 等待本手势失败后激活，跨 GestureDetector 互斥）。
+   * - 拖动中：按 GRID 栅格吸附，实时通过 dragOverrides 更新渲染坐标（连线自动跟随）；
+   *   位移超过阈值才进入拖动视觉（高亮 + 跟随），避免点击时设备抖动。
+   * - 松手：位移 < 阈值视为点击（参与双击检测）；>= 阈值视为拖动 → 回调 onMoveDevice 持久化。
+   *   位移换算直接使用布局坐标（命中 View 无 transform，translationX 即布局位移，与缩放无关）。
+   */
+  const deviceGestures = useMemo(() => {
+    return devices.map((d) => {
+      return Gesture.Pan()
+        .maxPointers(1)
+        .minDistance(0)
+        .onTouchesDown((_e, manager) => {
+          if (viewMode === 'pan') {
+            manager.fail();
+            return;
+          }
+          const pos = dragOverridesRef.current[d.id] ?? { x: d.x, y: d.y };
+          dragSV.value = { id: d.id, x0: pos.x, y0: pos.y };
+          manager.activate();
+        })
+        .onStart(() => {
+          dragActiveSV.value = true;
+        })
+        .onUpdate((e) => {
+          const st = dragSV.value;
+          if (!st || st.id !== d.id) return;
+          const dist = Math.abs(e.translationX) + Math.abs(e.translationY);
+          if (dist < TAP_DRAG_THRESHOLD) return;
+          runOnJS(setDraggingDeviceId)(d.id);
+          const kx = 100 / width;
+          const ky = 100 / (height - TOP_PAD * 2);
+          const nx = Math.min(100, Math.max(0, Math.round((st.x0 + e.translationX * kx) / GRID) * GRID));
+          const ny = Math.min(100, Math.max(0, Math.round((st.y0 + e.translationY * ky) / GRID) * GRID));
+          runOnJS(updateDrag)(d.id, nx, ny);
+        })
+        .onEnd((e) => {
+          const st = dragSV.value;
+          if (!st || st.id !== d.id) return;
+          const dist = Math.abs(e.translationX) + Math.abs(e.translationY);
+          if (dist < TAP_DRAG_THRESHOLD) {
+            runOnJS(handleTapCandidate)(d.id);
+          } else {
+            const kx = 100 / width;
+            const ky = 100 / (height - TOP_PAD * 2);
+            const nx = Math.min(100, Math.max(0, Math.round((st.x0 + e.translationX * kx) / GRID) * GRID));
+            const ny = Math.min(100, Math.max(0, Math.round((st.y0 + e.translationY * ky) / GRID) * GRID));
+            runOnJS(commitDrag)(d.id, nx, ny);
+          }
+          dragSV.value = null;
+        })
+        .onFinalize((_e, success) => {
+          // 手势未激活（纯点击无位移，onEnd 不触发）：补发点击候选参与双击检测
+          const st = dragSV.value;
+          if (!success && st && st.id === d.id && !dragActiveSV.value) {
+            runOnJS(handleTapCandidate)(d.id);
+          }
+          dragSV.value = null;
+          dragActiveSV.value = false;
+          runOnJS(setDraggingDeviceId)(null);
+        });
+    });
+  }, [devices, width, height, updateDrag, commitDrag, viewMode, handleTapCandidate]);
   const pan = useMemo(
     () =>
       Gesture.Pan()
@@ -487,6 +537,9 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
         // 拖动设备期间禁用，避免与设备拖动指令冲突
         .maxPointers(1)
         .enabled((zoomActive || viewMode === 'pan') && !draggingDeviceId)
+        // 跨组件互斥：等待所有设备手势失败后才激活（设备手势未参与触摸时视为已满足）。
+        // 空白区域触摸 → 设备手势未参与 → pan 立即激活；设备触摸 → 设备手势激活 → pan 等待不激活
+        .requireExternalGestureToFail(...deviceGestures)
         .onUpdate((e) => {
           tx.value = savedTx.value + e.translationX;
           ty.value = savedTy.value + e.translationY;
@@ -498,117 +551,13 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
           savedTx.value = tx.value;
           savedTy.value = ty.value;
         }),
-    [tx, ty, savedTx, savedTy, zoomActive, viewMode, devices, width, height, scale, clampTxTy, draggingDeviceId],
+    [tx, ty, savedTx, savedTy, zoomActive, viewMode, width, height, scale, clampTxTy, draggingDeviceId, deviceGestures],
   );
 
-  /**
-   * 设备拖动（Visio 式：按住即拖，松手落位）：
-   * - 按下设备：双坐标系命中检测（RNGH 触摸坐标语义在不同环境有差异，任一命中即可）
-   *   → 记录拖动起点 → manager.activate() 立即激活（无需长按、无需切换模式）；
-   *   未命中设备（空白区域）→ fail，把触摸让位给画面平移（缩放后单指平移/手形工具）。
-   * - 拖动中：按 GRID 栅格吸附，实时通过 dragOverrides 更新渲染坐标（连线自动跟随），
-   *   位移超过阈值才进入拖动视觉（高亮 + 跟随），避免点击时设备抖动。
-   * - 松手：位移 < 阈值视为点击 → 弹设备详情；位移 >= 阈值视为拖动 → 回调 onMoveDevice 持久化。
-   * 缩放/平移状态下坐标经 toCanvas 中心校正。
-   */
-  const handleTap = useCallback(
-    (id: string) => {
-      const d = devices.find((dev) => dev.id === id);
-      if (d) onDevicePress(d);
-    },
-    [devices, onDevicePress],
-  );
 
-  const deviceDrag = useMemo(
-    () =>
-      Gesture.Pan()
-        .maxPointers(1)
-        .onTouchesDown((e, manager) => {
-          // 清理异常残留：dragSV 有值但手势从未激活（理论上不发生，防御处理）
-          if (dragSV.value && !dragActiveSV.value) {
-            dragSV.value = null;
-            runOnJS(setDraggingDeviceId)(null);
-          }
-          // 手形工具模式：禁用设备拖动，画面移动优先
-          if (viewMode === 'pan') {
-            manager.fail();
-            return;
-          }
-          const t = e.changedTouches[0];
-          if (!t) {
-            manager.fail();
-            return;
-          }
-          // 双坐标系命中检测：任一坐标系命中设备即选中，按下立即进入拖动
-          const hitDirect = hitTestDevice(t.x, t.y, devices, width, height);
-          const hitCanvas = hitTestDevice(
-            toCanvasX(t.x, tx.value, scale.value, width),
-            toCanvasY(t.y, ty.value, scale.value, height),
-            devices,
-            width,
-            height,
-          );
-          const hitId = hitDirect ?? hitCanvas;
-          if (hitId) {
-            const d0 = devices.find((dev) => dev.id === hitId);
-            if (d0) {
-              const pos = dragOverridesRef.current[hitId] ?? { x: d0.x, y: d0.y };
-              dragSV.value = { id: hitId, x0: pos.x, y0: pos.y };
-              manager.activate();
-            }
-          } else {
-            // 空白区域：不启动设备拖动，让位给画面平移
-            manager.fail();
-          }
-        })
-        .onStart(() => {
-          const st = dragSV.value;
-          if (!st) return;
-          dragActiveSV.value = true;
-        })
-        .onUpdate((e) => {
-          const st = dragSV.value;
-          if (!st) return;
-          // e.translationX/Y 为自按下起的总位移；x0/y0 为设备初始坐标，始终不变
-          const dist = Math.abs(e.translationX) + Math.abs(e.translationY);
-          if (dist < TAP_DRAG_THRESHOLD) return; // 未超过阈值：视为点击前的抖动，不移动不高亮
-          // 位移超过阈值：进入拖动视觉（高亮 + 设备跟随手指）
-          runOnJS(setDraggingDeviceId)(st.id);
-          const kx = 100 / (width * scale.value);
-          const ky = 100 / ((height - TOP_PAD * 2) * scale.value);
-          const nx = Math.min(100, Math.max(0, Math.round((st.x0 + e.translationX * kx) / GRID) * GRID));
-          const ny = Math.min(100, Math.max(0, Math.round((st.y0 + e.translationY * ky) / GRID) * GRID));
-          runOnJS(updateDrag)(st.id, nx, ny);
-        })
-        .onEnd((e) => {
-          const st = dragSV.value;
-          if (!st) return;
-          const dist = Math.abs(e.translationX) + Math.abs(e.translationY);
-          if (dist < TAP_DRAG_THRESHOLD) {
-            // 位移不足：视为点击，弹设备详情（Visio 单击选中）
-            runOnJS(handleTap)(st.id);
-          } else {
-            // 视为拖动：按栅格吸附后落位持久化
-            const kx = 100 / (width * scale.value);
-            const ky = 100 / ((height - TOP_PAD * 2) * scale.value);
-            const nx = Math.min(100, Math.max(0, Math.round((st.x0 + e.translationX * kx) / GRID) * GRID));
-            const ny = Math.min(100, Math.max(0, Math.round((st.y0 + e.translationY * ky) / GRID) * GRID));
-            runOnJS(commitDrag)(st.id, nx, ny);
-          }
-          dragSV.value = null;
-        })
-        .onFinalize(() => {
-          dragSV.value = null;
-          dragActiveSV.value = false;
-          runOnJS(setDraggingDeviceId)(null);
-        }),
-    [devices, width, height, scale, tx, ty, updateDrag, commitDrag, viewMode, handleTap],
-  );
-
-  const composed = useMemo(
-    () => Gesture.Simultaneous(pinch, Gesture.Exclusive(deviceDrag, pan)),
-    [pinch, deviceDrag, pan],
-  );
+  // 画布手势 = 双指缩放 + 单指平移（并行）；设备拖动由各设备独立手势层负责，
+  // 画布 pan 已通过 requireExternalGestureToFail 与所有设备手势建立跨组件互斥
+  const composed = useMemo(() => Gesture.Simultaneous(pinch, pan), [pinch, pan]);
 
   const canvasStyle = useAnimatedStyle(() => ({
     transform: [
@@ -720,8 +669,8 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
   };
 
   /** 设备虚线热区：淡虚线框出设备可交互范围，拖动中填充浅蓝色背景提示用户。
-   *  注意：本层不绑定任何触摸事件（pointerEvents=none），触摸全部穿透给外层 RNGH deviceDrag 手势
-   *  （SVG Pressability 与 RNGH 手势竞争是此前拖动不生效的根因）。 */
+   *  注意：本层不绑定任何触摸事件（pointerEvents=none），触摸由设备命中层
+   *  （独立 GestureDetector + 透明 View）负责，SVG 图形仅做视觉展示。 */
   const DASH = '#B0BEC5';
   const DASH_ACTIVE = '#29B6F6';
   const DASH_PROPS = { stroke: DASH, strokeWidth: 1.2, strokeDasharray: '5 4' } as const;
@@ -767,7 +716,7 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
         </View>
         <Text style={styles.legendLevel}>{level}</Text>
         <View style={styles.zoomHint}>
-          <Text style={styles.zoomHintText}>双指缩放 · 按住设备拖动</Text>
+          <Text style={styles.zoomHintText}>双指缩放 · 双击详情 · 按住设备拖动</Text>
         </View>
       </View>
 
@@ -930,6 +879,29 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
                 }
               })}
             </Svg>
+
+            {/* 设备命中层：每个设备一个透明 View + 独立 GestureDetector（触摸命中由布局保证）。
+                位置与 SVG 虚线框热区一致；设备拖动/双击检测均在此层处理 */}
+            {devices.map((d, i) => {
+              const pos = dragOverrides[d.id] ?? { x: d.x, y: d.y };
+              const hx = px(pos.x);
+              const hy = py(pos.y);
+              const hs = hitSizeFor(d, width);
+              return (
+                <GestureDetector key={`hit_${d.id}`} gesture={deviceGestures[i]}>
+                  <View
+                    style={{
+                      position: 'absolute',
+                      left: hx - hs.w / 2,
+                      top: hy - hs.h / 2,
+                      width: hs.w,
+                      height: hs.h,
+                      backgroundColor: 'transparent',
+                    }}
+                  />
+                </GestureDetector>
+              );
+            })}
           </Animated.View>
         </GestureDetector>
 

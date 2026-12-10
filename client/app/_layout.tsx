@@ -22,7 +22,7 @@ export default function RootLayout() {
           headerShown: false
         }}
       >
-        <Stack.Screen name="index" options={{ title: '电气负载分析与显示系统' }} />
+        <Stack.Screen name="(tabs)" options={{ title: '电气负载分析与显示系统' }} />
         <Stack.Screen name="detail" options={{ title: '设备详情' }} />
         <Stack.Screen name="loss-list" options={{ title: '失电清单' }} />
         <Stack.Screen name="import-data" options={{ title: '导入设备清单' }} />

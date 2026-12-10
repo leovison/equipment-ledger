@@ -217,11 +217,10 @@ const LAYER_Y: Record<DeviceType, number> = {
 /** 布局横坐标边界（百分比） */
 const X_MIN = 8;
 const X_MAX = 92;
-/** 同层相邻设备最小间距（百分比）；设备多时 autoLayout 会自适应压缩 */
-const X_GAP = 17;
-/** 拓扑深度分层：首行 y 与每层行间距（百分比）；层数多时 autoLayout 会自适应压缩 */
+/** 拓扑深度分层：首行 y 与每层行间距（百分比）；层数多时 autoLayout 会自适应压缩。
+ *  26 约为设备图形高度的 1.5 倍，保证上下层负荷之间有充足间距 */
 const DEPTH_Y_START = 6;
-const DEPTH_Y_STEP = 17;
+const DEPTH_Y_STEP = 26;
 
 function median(nums: number[]): number {
   const s = [...nums].sort((a, b) => a - b);
@@ -278,8 +277,9 @@ function computeDepths(devices: ElectricalDevice[]): Map<string, number> {
  * 布局原则：
  * - 纵向按拓扑深度逐级向下：无上游的电源设备在第 0 行，
  *   其直接下游在第 1 行，以此类推，同一深度的设备排在同一行；
- * - 横向尽量贴近上游设备（无上游的电源类设备均匀分布），
- *   同一行内相邻设备保持最小间距，间距不足时自动压缩；
+ * - 横向同一行内设备按上游相对顺序严格等距均匀分布（水平等距）；
+ * - 纵向各深度行之间保持统一行距（DEPTH_Y_STEP，上下负荷间距充足），
+ *   层数多时自动压缩保证最后一行仍在画布内；
  * - 连线只发生在相邻两行之间，配合纵向分层不再互相重叠。
  */
 export function autoLayout(devices: ElectricalDevice[]): ElectricalDevice[] {
@@ -326,22 +326,17 @@ export function autoLayout(devices: ElectricalDevice[]): ElectricalDevice[] {
 
       items.sort((a, b) => a.ref - b.ref);
       const n = items.length;
-      let gap = X_GAP;
-      if ((n - 1) * gap > X_MAX - X_MIN) {
-        gap = (X_MAX - X_MIN) / (n - 1);
-      }
-      let prev = X_MIN - gap;
+      // 水平方向等距显示：同一深度行的设备在 [X_MIN, X_MAX] 内严格均匀分布
+      // （保留上游相对顺序，位置均匀；画布宽度随行内设备数自动扩展，间距始终充足）
+      const stepX = (X_MAX - X_MIN) / Math.max(1, n - 1);
       items.forEach((it, i) => {
-        const lo = prev + gap;
-        const hi = X_MAX - (n - 1 - i) * gap;
-        const x = Math.min(Math.max(lo, it.ref), Math.max(lo, hi));
+        const x = X_MIN + i * stepX;
         placedX.set(it.d.code, round2(x));
         result.push({
           ...it.d,
           x: round2(x),
           y: round2(DEPTH_Y_START + dep * depthStep),
         });
-        prev = x;
       });
     }
   }
