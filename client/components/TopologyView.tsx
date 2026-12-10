@@ -13,7 +13,7 @@
  * - 设备文字标签显示在图符上方空白处，带半透明白底板防遮挡
  */
 import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { View, Text, StyleSheet, useWindowDimensions, Pressable, Modal, ScrollView } from 'react-native';
+import { View, Text, StyleSheet, useWindowDimensions, Pressable } from 'react-native';
 import Svg, { G, Line, Rect, Circle, Path, Text as SvgText } from 'react-native-svg';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
@@ -107,8 +107,10 @@ interface Props {
 const CANVAS_HEIGHT = 560;
 const TOP_PAD = 28;
 const MIN_SCALE = 0.5;
-/** 设备长按拖动时的栅格步长（百分比）：移动按栅格吸附，便于对齐 */
+/** 设备拖动时的栅格步长（百分比）：移动按栅格吸附，便于对齐 */
 const GRID = 2;
+/** 点击/拖动区分阈值（屏幕像素）：按下设备后位移小于该值视为点击（弹详情），大于等于视为拖动 */
+const TAP_DRAG_THRESHOLD = 8;
 const MAX_SCALE = 4;
 /** 每个设备横向槽位最小像素宽度（设备多时画布自动扩展，避免标签/线条重叠） */
 const SLOT_WIDTH = 108;
@@ -236,7 +238,6 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
   const dragActiveSV = useSharedValue(false);
   const [dragOverrides, setDragOverrides] = useState<Record<string, { x: number; y: number }>>({});
   const dragOverridesRef = useRef<Record<string, { x: number; y: number }>>({});
-  const suppressPressRef = useRef(false);
 
   const updateDrag = useCallback((id: string, x: number, y: number) => {
     const next = { ...dragOverridesRef.current, [id]: { x, y } };
@@ -250,11 +251,6 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
       if (d && onMoveDevice) onMoveDevice(d, x, y);
       dragOverridesRef.current = {};
       setDragOverrides({});
-      // 拖动刚结束时抑制一次 SVG onPress，避免松手误弹详情
-      suppressPressRef.current = true;
-      setTimeout(() => {
-        suppressPressRef.current = false;
-      }, 400);
     },
     [devices, onMoveDevice],
   );
@@ -428,12 +424,10 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
   /** 缩放按钮是否显示（1=显示，0=透明隐藏） */
   const zoomVisible = useSharedValue(0);
   const [zoomActive, setZoomActive] = useState(false);
-  /** 画布操作模式：default=常规（点击详情/长按拖动/双指缩放）；pan=移动画布（单指任意位置平移）；moveDevice=选中设备直接拖动 */
-  type ViewMode = 'default' | 'pan' | 'moveDevice';
+  /** 画布操作模式：default=常规（点击详情/按住设备拖动/双指缩放）；pan=移动画布（单指任意位置平移） */
+  type ViewMode = 'default' | 'pan';
   const [viewMode, setViewMode] = useState<ViewMode>('default');
-  const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null);
-  const [pickerVisible, setPickerVisible] = useState(false);
-  /** 当前正在拖动（长按激活后）的设备：用于浅蓝色背景提示用户可拖动 */
+  /** 当前正在拖动（位移超过阈值激活后）的设备：用于浅蓝色背景提示用户可拖动 */
   const [draggingDeviceId, setDraggingDeviceId] = useState<string | null>(null);
 
   /**
@@ -493,18 +487,6 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
         // 拖动设备期间禁用，避免与设备拖动指令冲突
         .maxPointers(1)
         .enabled((zoomActive || viewMode === 'pan') && !draggingDeviceId)
-        .onTouchesDown((e, manager) => {
-          // 手形工具模式：任意位置单指都可移动画面
-          if (viewMode === 'pan') return;
-          // 其余模式：单指按在设备虚线框内时不移动画面（让位给设备点击/长按拖动）
-          const t = e.changedTouches[0];
-          if (!t) return;
-          const sx = toCanvasX(t.x, tx.value, scale.value, width);
-          const sy = toCanvasY(t.y, ty.value, scale.value, height);
-          if (hitTestDevice(sx, sy, devices, width, height)) {
-            manager.fail();
-          }
-        })
         .onUpdate((e) => {
           tx.value = savedTx.value + e.translationX;
           ty.value = savedTy.value + e.translationY;
@@ -520,36 +502,29 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
   );
 
   /**
-   * 默认模式长按设备：记录拖动起点并高亮（由 SVG 层 onLongPress 触发，不依赖 RNGH 长按定时器——
-   * activateAfterLongPress 在 RNGH + react-native-svg 组合下不可靠，会与 SVG Pressability 竞争导致永不激活）。
+   * 设备拖动（Visio 式：按住即拖，松手落位）：
+   * - 按下设备：双坐标系命中检测（RNGH 触摸坐标语义在不同环境有差异，任一命中即可）
+   *   → 记录拖动起点 → manager.activate() 立即激活（无需长按、无需切换模式）；
+   *   未命中设备（空白区域）→ fail，把触摸让位给画面平移（缩放后单指平移/手形工具）。
+   * - 拖动中：按 GRID 栅格吸附，实时通过 dragOverrides 更新渲染坐标（连线自动跟随），
+   *   位移超过阈值才进入拖动视觉（高亮 + 跟随），避免点击时设备抖动。
+   * - 松手：位移 < 阈值视为点击 → 弹设备详情；位移 >= 阈值视为拖动 → 回调 onMoveDevice 持久化。
+   * 缩放/平移状态下坐标经 toCanvas 中心校正。
    */
-  const beginDragFromLongPress = useCallback(
-    (d: ElectricalDevice) => {
-      // 已在拖动/高亮中：忽略重复长按（拖动中手指持续按住可能再次触发 onLongPress）
-      if (draggingDeviceId) return;
-      const pos = dragOverridesRef.current[d.id] ?? { x: d.x, y: d.y };
-      dragSV.value = { id: d.id, x0: pos.x, y0: pos.y };
-      setDraggingDeviceId(d.id);
+  const handleTap = useCallback(
+    (id: string) => {
+      const d = devices.find((dev) => dev.id === id);
+      if (d) onDevicePress(d);
     },
-    [dragSV, draggingDeviceId],
+    [devices, onDevicePress],
   );
 
-  /**
-   * 长按/选择设备拖动：
-   * - 选择设备模式（moveDevice）：按下选中设备（双坐标系命中检测）立即 manager.activate() 激活拖动，
-   *   无需长按——Pan 未设置 activateAfterLongPress，manager.activate() 会立即生效；
-   * - 默认模式：SVG 层 onLongPress（beginDragFromLongPress）记录拖动起点并高亮，
-   *   手指移动超过 Pan 最小距离后手势激活，进入拖动。
-   * 拖动按 GRID 栅格吸附，实时通过 dragOverrides 更新渲染坐标（连线自动跟随），
-   * 松手后回调 onMoveDevice 持久化。缩放/平移状态下坐标经 toCanvas 中心校正。
-   */
   const deviceDrag = useMemo(
     () =>
       Gesture.Pan()
         .maxPointers(1)
         .onTouchesDown((e, manager) => {
-          // 清理上一次长按但未激活拖动（长按高亮后手指直接抬起）的残留高亮/起点：
-          // dragSV 有值但手势从未激活（onStart 未执行），说明高亮残留，清除后恢复画面操作
+          // 清理异常残留：dragSV 有值但手势从未激活（理论上不发生，防御处理）
           if (dragSV.value && !dragActiveSV.value) {
             dragSV.value = null;
             runOnJS(setDraggingDeviceId)(null);
@@ -559,43 +534,46 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
             manager.fail();
             return;
           }
-          // 选择设备模式：按下选中设备立即激活拖动（无需长按）
-          if (viewMode === 'moveDevice' && selectedDeviceId) {
-            const t = e.changedTouches[0];
-            if (!t) return;
-            // 双坐标系命中检测：RNGH 触摸坐标语义（内容坐标 vs 布局坐标）在不同环境存在差异，
-            // 任一坐标系命中选中设备即激活；只检查选中设备，避免空白区域误触发
-            const hitDirect = hitTestDevice(t.x, t.y, devices, width, height);
-            const hitCanvas = hitTestDevice(
-              toCanvasX(t.x, tx.value, scale.value, width),
-              toCanvasY(t.y, ty.value, scale.value, height),
-              devices,
-              width,
-              height,
-            );
-            if (hitDirect === selectedDeviceId || hitCanvas === selectedDeviceId) {
-              const d0 = devices.find((dev) => dev.id === selectedDeviceId);
-              if (d0) {
-                dragSV.value = { id: selectedDeviceId, x0: d0.x, y0: d0.y };
-                manager.activate();
-              }
-            }
+          const t = e.changedTouches[0];
+          if (!t) {
+            manager.fail();
             return;
           }
-          // 默认模式：拖动起点由 SVG 层 onLongPress 设置（beginDragFromLongPress），此处不处理；
-          // 长按后手指移动超过 Pan 最小距离即激活手势进入拖动
+          // 双坐标系命中检测：任一坐标系命中设备即选中，按下立即进入拖动
+          const hitDirect = hitTestDevice(t.x, t.y, devices, width, height);
+          const hitCanvas = hitTestDevice(
+            toCanvasX(t.x, tx.value, scale.value, width),
+            toCanvasY(t.y, ty.value, scale.value, height),
+            devices,
+            width,
+            height,
+          );
+          const hitId = hitDirect ?? hitCanvas;
+          if (hitId) {
+            const d0 = devices.find((dev) => dev.id === hitId);
+            if (d0) {
+              const pos = dragOverridesRef.current[hitId] ?? { x: d0.x, y: d0.y };
+              dragSV.value = { id: hitId, x0: pos.x, y0: pos.y };
+              manager.activate();
+            }
+          } else {
+            // 空白区域：不启动设备拖动，让位给画面平移
+            manager.fail();
+          }
         })
         .onStart(() => {
-          // 已激活拖动：浅蓝色背景提示用户可拖动（拖动起点由 onTouchesDown/onLongPress 设置）
           const st = dragSV.value;
           if (!st) return;
           dragActiveSV.value = true;
-          runOnJS(setDraggingDeviceId)(st.id);
         })
         .onUpdate((e) => {
           const st = dragSV.value;
           if (!st) return;
-          // e.translationX/Y 为自手势开始的总位移；x0/y0 为设备初始坐标，始终不变
+          // e.translationX/Y 为自按下起的总位移；x0/y0 为设备初始坐标，始终不变
+          const dist = Math.abs(e.translationX) + Math.abs(e.translationY);
+          if (dist < TAP_DRAG_THRESHOLD) return; // 未超过阈值：视为点击前的抖动，不移动不高亮
+          // 位移超过阈值：进入拖动视觉（高亮 + 设备跟随手指）
+          runOnJS(setDraggingDeviceId)(st.id);
           const kx = 100 / (width * scale.value);
           const ky = 100 / ((height - TOP_PAD * 2) * scale.value);
           const nx = Math.min(100, Math.max(0, Math.round((st.x0 + e.translationX * kx) / GRID) * GRID));
@@ -605,11 +583,18 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
         .onEnd((e) => {
           const st = dragSV.value;
           if (!st) return;
-          const kx = 100 / (width * scale.value);
-          const ky = 100 / ((height - TOP_PAD * 2) * scale.value);
-          const nx = Math.min(100, Math.max(0, Math.round((st.x0 + e.translationX * kx) / GRID) * GRID));
-          const ny = Math.min(100, Math.max(0, Math.round((st.y0 + e.translationY * ky) / GRID) * GRID));
-          runOnJS(commitDrag)(st.id, nx, ny);
+          const dist = Math.abs(e.translationX) + Math.abs(e.translationY);
+          if (dist < TAP_DRAG_THRESHOLD) {
+            // 位移不足：视为点击，弹设备详情（Visio 单击选中）
+            runOnJS(handleTap)(st.id);
+          } else {
+            // 视为拖动：按栅格吸附后落位持久化
+            const kx = 100 / (width * scale.value);
+            const ky = 100 / ((height - TOP_PAD * 2) * scale.value);
+            const nx = Math.min(100, Math.max(0, Math.round((st.x0 + e.translationX * kx) / GRID) * GRID));
+            const ny = Math.min(100, Math.max(0, Math.round((st.y0 + e.translationY * ky) / GRID) * GRID));
+            runOnJS(commitDrag)(st.id, nx, ny);
+          }
           dragSV.value = null;
         })
         .onFinalize(() => {
@@ -617,7 +602,7 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
           dragActiveSV.value = false;
           runOnJS(setDraggingDeviceId)(null);
         }),
-    [devices, width, height, scale, tx, ty, updateDrag, commitDrag, viewMode, selectedDeviceId],
+    [devices, width, height, scale, tx, ty, updateDrag, commitDrag, viewMode, handleTap],
   );
 
   const composed = useMemo(
@@ -697,31 +682,6 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
   /** 手形工具按钮：进入后像 PDF/AutoCAD 一样单指自由平移画面（任意位置、未缩放也可），再次点击退出 */
   const togglePanMode = useCallback(() => {
     setViewMode((m) => (m === 'pan' ? 'default' : 'pan'));
-    setSelectedDeviceId(null);
-    setPickerVisible(false);
-  }, []);
-
-  /** 选择设备按钮：打开设备选择框；已进入拖动模式时再次点击取消 */
-  const toggleDeviceMode = useCallback(() => {
-    if (viewMode === 'moveDevice') {
-      setViewMode('default');
-      setSelectedDeviceId(null);
-      setPickerVisible(false);
-    } else {
-      setPickerVisible(true);
-    }
-  }, [viewMode]);
-
-  /** 选择设备后进入拖动模式：选中设备无需长按即可拖动 */
-  const pickDevice = useCallback((id: string) => {
-    setSelectedDeviceId(id);
-    setViewMode('moveDevice');
-    setPickerVisible(false);
-  }, []);
-
-  /** 取消设备选择 */
-  const cancelPick = useCallback(() => {
-    setPickerVisible(false);
   }, []);
 
   if (devices.length === 0) {
@@ -759,44 +719,35 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
     );
   };
 
-  /** 点击热区：淡虚线框出设备可点击范围，范围内任意点击都弹出设备详情；
-   *  长按激活拖动时填充浅蓝色背景提示用户可拖动 */
+  /** 设备虚线热区：淡虚线框出设备可交互范围，拖动中填充浅蓝色背景提示用户。
+   *  注意：本层不绑定任何触摸事件（pointerEvents=none），触摸全部穿透给外层 RNGH deviceDrag 手势
+   *  （SVG Pressability 与 RNGH 手势竞争是此前拖动不生效的根因）。 */
   const DASH = '#B0BEC5';
   const DASH_ACTIVE = '#29B6F6';
   const DASH_PROPS = { stroke: DASH, strokeWidth: 1.2, strokeDasharray: '5 4' } as const;
-  const hitArea = (d: ElectricalDevice, x: number, y: number, onPress: () => void) => {
-    // 长按拖动刚结束时抑制一次点击，避免松手误弹详情；移动画布/选择设备模式下不弹详情
-    const handlePress = () => {
-      if (suppressPressRef.current || viewMode === 'pan' || viewMode === 'moveDevice') return;
-      onPress();
-    };
-    const isDragging = draggingDeviceId === d.id || (viewMode === 'moveDevice' && selectedDeviceId === d.id);
+  const hitArea = (d: ElectricalDevice, x: number, y: number) => {
+    const isDragging = draggingDeviceId === d.id;
     const dragFill = isDragging ? 'rgba(144,202,249,0.45)' : 'rgba(0,0,0,0.01)';
     const dragProps = isDragging ? { stroke: DASH_ACTIVE, strokeWidth: 1.8, strokeDasharray: '5 4' } : DASH_PROPS;
-    // 默认模式长按设备：开始拖动（SVG 层 Pressability 事件，不依赖 RNGH 长按定时器）
-    const longPressProps = {
-      onLongPress: () => {
-        if (viewMode !== 'pan' && viewMode !== 'moveDevice') beginDragFromLongPress(d);
-      },
-    };
+    const pen = { pointerEvents: 'none' as const };
     if (d.type === 'busbar') {
       const w = Math.min(46, width * 0.42) + 16;
-      return <Rect x={x - w / 2} y={y - 13} width={w} height={26} rx={4} fill={dragFill} {...dragProps} onPress={handlePress} {...longPressProps} />;
+      return <Rect x={x - w / 2} y={y - 13} width={w} height={26} rx={4} fill={dragFill} {...dragProps} {...pen} />;
     }
     if (d.type === 'switch') {
-      return <Rect x={x - 22} y={y - 16} width={44} height={32} rx={6} fill={dragFill} {...dragProps} onPress={handlePress} {...longPressProps} />;
+      return <Rect x={x - 22} y={y - 16} width={44} height={32} rx={6} fill={dragFill} {...dragProps} {...pen} />;
     }
     if (d.type === 'doubleSwitch') {
-      return <Rect x={x - 22} y={y - 20} width={44} height={40} rx={8} fill={dragFill} {...dragProps} onPress={handlePress} {...longPressProps} />;
+      return <Rect x={x - 22} y={y - 20} width={44} height={40} rx={8} fill={dragFill} {...dragProps} {...pen} />;
     }
     if (d.type === 'doubleTransformer') {
-      return <Rect x={x - 22} y={y - 28} width={44} height={56} rx={8} fill={dragFill} {...dragProps} onPress={handlePress} {...longPressProps} />;
+      return <Rect x={x - 22} y={y - 28} width={44} height={56} rx={8} fill={dragFill} {...dragProps} {...pen} />;
     }
     if (d.type === 'transformer') {
-      return <Rect x={x - 18} y={y - 24} width={36} height={48} rx={8} fill={dragFill} {...dragProps} onPress={handlePress} {...longPressProps} />;
+      return <Rect x={x - 18} y={y - 24} width={36} height={48} rx={8} fill={dragFill} {...dragProps} {...pen} />;
     }
     // load
-    return <Rect x={x - 18} y={y - 18} width={36} height={36} rx={10} fill={dragFill} {...dragProps} onPress={handlePress} {...longPressProps} />;
+    return <Rect x={x - 18} y={y - 18} width={36} height={36} rx={10} fill={dragFill} {...dragProps} {...pen} />;
   };
 
   return (
@@ -816,7 +767,7 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
         </View>
         <Text style={styles.legendLevel}>{level}</Text>
         <View style={styles.zoomHint}>
-          <Text style={styles.zoomHintText}>双指缩放 · 拖动</Text>
+          <Text style={styles.zoomHintText}>双指缩放 · 按住设备拖动</Text>
         </View>
       </View>
 
@@ -861,7 +812,7 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
                             fill={color}
                             opacity={0.95}
                           />
-                        {hitArea(d, x, y, () => onDevicePress(d))}
+                        {hitArea(d, x, y)}
                         </G>
                         {renderLabel(d, x, y)}
                       </G>
@@ -889,7 +840,7 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
                           />
                           {/* 下端导线（下游接线端） */}
                           <Line x1={x} y1={y + 6} x2={x} y2={y + 14} stroke={color} strokeWidth={2.5} />
-                        {hitArea(d, x, y, () => onDevicePress(d))}
+                        {hitArea(d, x, y)}
                         </G>
                         {renderLabel(d, x, y)}
                       </G>
@@ -913,7 +864,7 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
                           {/* 出线2（右）引线 + 接线圆点 */}
                           <Line x1={x + 6.5} y1={y + 12} x2={x + 6.5} y2={y + 22} stroke={color} strokeWidth={2.5} />
                           <Circle cx={x + 6.5} cy={y + 22} r={2.2} fill={color} />
-                        {hitArea(d, x, y, () => onDevicePress(d))}
+                        {hitArea(d, x, y)}
                         </G>
                         {renderLabel(d, x, y)}
                       </G>
@@ -939,7 +890,7 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
                           {/* 底部公共端基座 + 触点3 引线（下游/上游接线端） */}
                           <Rect x={x - 3.5} y={y + 2} width={7} height={6} rx={1.5} fill={color} />
                           <Line x1={x} y1={y + 8} x2={x} y2={y + 16} stroke={color} strokeWidth={2.5} />
-                        {hitArea(d, x, y, () => onDevicePress(d))}
+                        {hitArea(d, x, y)}
                         </G>
                         {renderLabel(d, x, y)}
                       </G>
@@ -952,7 +903,7 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
                           <Line x1={x} y1={y - 16} x2={x} y2={y + 16} stroke={color} strokeWidth={2} />
                           <Circle cx={x} cy={y - 9} r={8} fill="none" stroke={color} strokeWidth={2.5} />
                           <Circle cx={x} cy={y + 9} r={8} fill="none" stroke={color} strokeWidth={2.5} />
-                        {hitArea(d, x, y, () => onDevicePress(d))}
+                        {hitArea(d, x, y)}
                         </G>
                         {renderLabel(d, x, y)}
                       </G>
@@ -969,7 +920,7 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
                             stroke="#ffffff"
                             strokeWidth={2.5}
                           />
-                        {hitArea(d, x, y, () => onDevicePress(d))}
+                        {hitArea(d, x, y)}
                         </G>
                         {renderLabel(d, x, y)}
                       </G>
@@ -1006,37 +957,8 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
           >
             <Text style={styles.modeBtnText}>{viewMode === 'pan' ? '✋ 退出手形' : '✋ 手形工具'}</Text>
           </Pressable>
-          <Pressable
-            style={[styles.modeBtn, viewMode === 'moveDevice' && styles.modeBtnActive]}
-            onPress={toggleDeviceMode}
-          >
-            <Text style={styles.modeBtnText}>
-              {viewMode === 'moveDevice' ? '退出拖动' : '选择设备'}
-            </Text>
-          </Pressable>
         </View>
       </View>
-
-      {/* 设备选择框（单选）：选中后无需长按即可拖动该设备 */}
-      <Modal visible={pickerVisible} transparent animationType="fade" onRequestClose={cancelPick}>
-        <Pressable style={styles.pickerOverlay} onPress={cancelPick}>
-          <View style={styles.pickerCard}>
-            <Text style={styles.pickerTitle}>选择要移动的设备</Text>
-            <ScrollView style={styles.pickerList} showsVerticalScrollIndicator={false}>
-              {devices.map((d) => (
-                <Pressable key={d.id} style={styles.pickerItem} onPress={() => pickDevice(d.id)}>
-                  <Text style={styles.pickerCode}>{d.code}</Text>
-                  <Text style={styles.pickerType}>{DEVICE_TYPE_NAMES[d.type]}</Text>
-                  <Text style={styles.pickerCheck}>{selectedDeviceId === d.id ? '✓' : ''}</Text>
-                </Pressable>
-              ))}
-            </ScrollView>
-            <Pressable style={styles.pickerCancel} onPress={cancelPick}>
-              <Text style={styles.pickerCancelText}>取消</Text>
-            </Pressable>
-          </View>
-        </Pressable>
-      </Modal>
     </View>
   );
 }
