@@ -84,7 +84,7 @@ function formFromDevice(d: ElectricalDevice): FormState {
 export default function EditScreen() {
   const router = useSafeRouter();
   const insets = useSafeAreaInsets();
-  const params = useSafeSearchParams<{ level?: VoltageLevel; add?: string }>();
+  const params = useSafeSearchParams<{ level?: VoltageLevel; add?: string; deviceId?: string }>();
   const initialLevel: VoltageLevel =
     params.level === '400V' ? '400V' : '10kV';
 
@@ -108,7 +108,7 @@ export default function EditScreen() {
     }, [load]),
   );
 
-  // 管理页「新增」按钮通过 add=1 跳转：数据加载完成后自动打开新增弹窗
+  // 自动打开弹窗：add=1 新增（管理页「新增」按钮）；deviceId 编辑指定设备（详情页「修改」按钮）
   useEffect(() => {
     if (params.add === '1') {
       const t = setTimeout(() => {
@@ -118,8 +118,19 @@ export default function EditScreen() {
       }, 350);
       return () => clearTimeout(t);
     }
+    if (params.deviceId) {
+      const t = setTimeout(() => {
+        const target = data?.devices.find((d) => d.id === params.deviceId);
+        if (target) {
+          setEditingId(target.id);
+          setForm(formFromDevice(target));
+          setModalVisible(true);
+        }
+      }, 350);
+      return () => clearTimeout(t);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [params.add]);
+  }, [params.add, params.deviceId]);
 
   const levelDevices = useMemo(() => {
     if (!data) return [];

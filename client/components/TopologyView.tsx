@@ -8,7 +8,8 @@
  *
  * 交互：
  * - 捏合/双指拖动：地图式缩放平移（1x~4x）
- * - 缩放/手形控制按钮由外层悬浮渲染（不随拓扑图滚动）
+ * - 缩放/手形控制按钮由外层悬浮渲染（不随拓扑图滚动）；默认模式单指左右滑动可水平平移画布
+ * - focusDevice 搜索定位：居中放大并黄色底色高亮
  * - 双击图符：弹出设备详情（停电/送电/详情页操作）
  * - 按下图符直接拖动（Visio 式）；手形工具模式下任意位置单指平移画布
  * - 设备文字标签显示在图符上方空白处，带半透明白底板防遮挡
@@ -70,6 +71,8 @@ export interface TopologyViewHandle {
   zoomOut: () => void;
   zoomReset: () => void;
   togglePanMode: () => void;
+  /** 定位到指定设备（居中放大）并高亮底色突出显示 */
+  focusDevice: (deviceId: string) => void;
 }
 
 const CANVAS_HEIGHT = 560;
@@ -402,6 +405,8 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
   const [viewMode, setViewMode] = useState<ViewMode>('default');
   /** 当前正在拖动（位移超过阈值激活后）的设备：用于浅蓝色背景提示用户可拖动 */
   const [draggingDeviceId, setDraggingDeviceId] = useState<string | null>(null);
+  /** 搜索定位后高亮（黄色底色）的设备 */
+  const [highlightId, setHighlightId] = useState<string | null>(null);
 
   /**
    * 限制平移范围：缩小（scale<1）时保证画布内容不越出视野（缩小后图形不会消失）；
@@ -418,6 +423,14 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
     tx.value = Math.min(0, Math.max(minTx, tx.value));
     ty.value = Math.min(0, Math.max(minTy, ty.value));
   }, [width, height, scale, tx, ty]);
+
+  /** 默认模式水平滑动专用：始终按容器视野限制 tx（画布扩展宽 > 容器宽时可左右滑动查看） */
+  const clampTxDefault = useCallback(() => {
+    'worklet';
+    const cw = width * scale.value;
+    const minTx = Math.min(0, containerWidth - cw);
+    tx.value = Math.min(0, Math.max(minTx, tx.value));
+  }, [width, containerWidth, scale, tx]);
 
   const pinchBase = useSharedValue({ tx: 0, ty: 0, fx: 0, fy: 0 });
   const pinch = useMemo(
@@ -542,28 +555,41 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
     });
   }, [devices, width, height, updateDrag, commitDrag, viewMode, handleTapCandidate]);
   const pan = useMemo(
-    () =>
-      Gesture.Pan()
-        .minPointers(1)
-        // 单指平移：缩放状态下空白区域可平移；移动画布模式下任意位置（含未缩放）可平移；
-        // 拖动设备期间禁用，避免与设备拖动指令冲突
-        .maxPointers(1)
-        .enabled((zoomActive || viewMode === 'pan') && !draggingDeviceId)
-        // 跨组件互斥：等待所有设备手势失败后才激活（设备手势未参与触摸时视为已满足）。
-        // 空白区域触摸 → 设备手势未参与 → pan 立即激活；设备触摸 → 设备手势激活 → pan 等待不激活
-        .requireExternalGestureToFail(...deviceGestures)
+    () => {
+    let basePan = Gesture.Pan()
+      .minPointers(1)
+      // 单指平移：默认模式支持左右滑动（仅水平平移，垂直交给页面滚动）；
+      // 缩放状态下空白区域任意方向平移；移动画布模式下任意位置（含未缩放）任意方向平移；
+      // 拖动设备期间禁用，避免与设备拖动指令冲突
+      .maxPointers(1)
+      .enabled(!draggingDeviceId)
+      // 跨组件互斥：等待所有设备手势失败后才激活（设备手势未参与触摸时视为已满足）。
+      // 空白区域触摸 → 设备手势未参与 → pan 立即激活；设备触摸 → 设备手势激活 → pan 等待不激活
+      .requireExternalGestureToFail(...deviceGestures);
+    // 默认模式只响应水平滑动（activeOffsetX），垂直滑动让给外层 ScrollView 上下滚动
+    if (viewMode === 'default' && !zoomActive) {
+      basePan = basePan.activeOffsetX([-8, 8]);
+    }
+    return basePan
         .onUpdate((e) => {
-          tx.value = savedTx.value + e.translationX;
-          ty.value = savedTy.value + e.translationY;
-          // 手形工具模式：像 PDF/AutoCAD 一样自由平移画面（不做边界约束）；
-          // 其余模式（缩放后空白单指平移）保持边界约束，防止内容移出视野
-          if (viewMode !== 'pan') clampTxTy();
+          // 默认模式：仅左右滑动水平平移画布（上下滚动交给页面）
+          if (viewMode === 'default' && !zoomActive) {
+            tx.value = savedTx.value + e.translationX;
+            clampTxDefault();
+          } else {
+            tx.value = savedTx.value + e.translationX;
+            ty.value = savedTy.value + e.translationY;
+            // 手形工具模式：像 PDF/AutoCAD 一样自由平移画面（不做边界约束）；
+            // 其余模式（缩放后空白单指平移）保持边界约束，防止内容移出视野
+            if (viewMode !== 'pan') clampTxTy();
+          }
         })
         .onEnd(() => {
           savedTx.value = tx.value;
           savedTy.value = ty.value;
-        }),
-    [tx, ty, savedTx, savedTy, zoomActive, viewMode, width, height, scale, clampTxTy, draggingDeviceId, deviceGestures],
+        });
+    },
+    [tx, ty, savedTx, savedTy, zoomActive, viewMode, width, height, scale, clampTxTy, clampTxDefault, draggingDeviceId, deviceGestures],
   );
 
 
@@ -644,11 +670,34 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
     });
   }, [onPanModeChange]);
 
-  useImperativeHandle(ref, () => ({ zoomIn, zoomOut, zoomReset, togglePanMode }), [
+  /** 搜索定位：居中放大到目标设备并高亮底色，3 秒后自动取消高亮 */
+  const focusDevice = useCallback(
+    (deviceId: string) => {
+      const dev = devices.find((d) => d.id === deviceId);
+      if (!dev) return;
+      const targetScale = 1.6;
+      scale.value = targetScale;
+      savedScale.value = targetScale;
+      const cx = (dev.x / 100) * width;
+      const cy = (dev.y / 100) * height;
+      const nx = width / 2 - cx * targetScale;
+      const ny = height / 2 - cy * targetScale;
+      tx.value = Math.min(0, Math.max(width - width * targetScale, nx));
+      ty.value = Math.min(0, Math.max(height - height * targetScale, ny));
+      savedTx.value = tx.value;
+      savedTy.value = ty.value;
+      setHighlightId(deviceId);
+      setTimeout(() => setHighlightId(null), 3000);
+    },
+    [devices, width, height, scale, tx, ty, savedScale, savedTx, savedTy],
+  );
+
+  useImperativeHandle(ref, () => ({ zoomIn, zoomOut, zoomReset, togglePanMode, focusDevice }), [
     zoomIn,
     zoomOut,
     zoomReset,
     togglePanMode,
+    focusDevice,
   ]);
 
   if (devices.length === 0) {
@@ -694,7 +743,12 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
   const DASH_PROPS = { stroke: DASH, strokeWidth: 1.2, strokeDasharray: '5 4' } as const;
   const hitArea = (d: ElectricalDevice, x: number, y: number) => {
     const isDragging = draggingDeviceId === d.id;
-    const dragFill = isDragging ? 'rgba(144,202,249,0.45)' : 'rgba(0,0,0,0.01)';
+    const isHighlighted = highlightId === d.id;
+    const dragFill = isDragging
+      ? 'rgba(144,202,249,0.45)'
+      : isHighlighted
+        ? 'rgba(255,193,7,0.55)'
+        : 'rgba(0,0,0,0.01)';
     const dragProps = isDragging ? { stroke: DASH_ACTIVE, strokeWidth: 1.8, strokeDasharray: '5 4' } : DASH_PROPS;
     const pen = { pointerEvents: 'none' as const };
     if (d.type === 'busbar') {

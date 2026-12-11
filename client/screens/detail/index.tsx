@@ -119,7 +119,9 @@ export default function DetailScreen() {
             <Text style={styles.backButtonText}>‹ 返回</Text>
           </Pressable>
           <Text style={styles.headerTitle}>设备详情</Text>
-          <View style={{ width: 60 }} />
+          <Pressable style={styles.editButton} onPress={() => router.push('/edit', { deviceId: device.id })}>
+            <Text style={styles.editButtonText}>修改</Text>
+          </Pressable>
         </View>
 
         {/* 状态卡片 */}
@@ -226,6 +228,8 @@ const styles = StyleSheet.create({
   },
   backButton: { paddingVertical: 6, paddingRight: 12, width: 60 },
   backButtonText: { fontSize: 16, color: '#102A43', fontWeight: '700' },
+  editButton: { paddingVertical: 6, paddingLeft: 12, width: 60, alignItems: 'flex-end' },
+  editButtonText: { fontSize: 15, color: '#1565C0', fontWeight: '700' },
   headerTitle: { fontSize: 18, fontWeight: '800', color: '#102A43' },
   statusCard: {
     flexDirection: 'row',

@@ -1,7 +1,8 @@
 /**
  * 首页：电气负载分析与显示系统 - 电气图
  * - 10kV / 400V 标签置顶固定，不随拓扑图滚动
- * - 缩放/手形按钮悬浮在图上方，不随拓扑图滚动
+ * - 缩放/手形按钮悬浮在图上方，不随拓扑图滚动；默认模式单指左右滑动可水平平移画布
+ * - 搜索按钮（放大镜）：按编码/名称查找当前电压等级设备，定位居中并黄色底色高亮
  * - 双击设备弹出设备详情（停电/送电/详情页）；按下设备直接拖动（Visio 式）
  * - 管理功能（新增/修改/导入/导出/失电处置/设备列表）在「管理」标签
  */
@@ -13,6 +14,8 @@ import {
   Alert,
   Pressable,
   ScrollView,
+  Modal,
+  TextInput,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect } from 'expo-router';
@@ -39,6 +42,8 @@ export default function HomeScreen() {
   const [data, setData] = useState<AppData | null>(null);
   const [level, setLevel] = useState<VoltageLevel>('10kV');
   const [panMode, setPanMode] = useState(false);
+  const [searchVisible, setSearchVisible] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
 
   const load = useCallback(async () => {
     const d = await loadAppData();
@@ -67,6 +72,15 @@ export default function HomeScreen() {
     if (!data) return { on: 0, off: 0, total: 0 };
     return countStatus(data.devices, level);
   }, [data, level]);
+
+  /** 搜索当前电压等级（电气图可见）设备：按编码/名称模糊匹配 */
+  const searchResults = useMemo(() => {
+    if (!data || !searchQuery.trim()) return [] as ElectricalDevice[];
+    const q = searchQuery.trim().toLowerCase();
+    return filterByVoltage(data.devices, level).filter(
+      (d) => d.code.toLowerCase().includes(q) || d.name.toLowerCase().includes(q),
+    );
+  }, [data, searchQuery, level]);
 
   /** 拖动设备结束：持久化手动坐标（layoutManual 标记后 autoLayout 不再重排） */
   const moveDevice = useCallback(
@@ -135,6 +149,19 @@ export default function HomeScreen() {
     [energized, router, togglePower],
   );
 
+  /** 选中搜索结果：关闭弹窗，定位并高亮设备 */
+  const handleSearchSelect = useCallback(
+    (device: ElectricalDevice) => {
+      setSearchVisible(false);
+      setSearchQuery('');
+      // 等待弹窗关闭后执行定位（避免 Modal 遮挡首帧动画）
+      setTimeout(() => {
+        topoRef.current?.focusDevice(device.id);
+      }, 250);
+    },
+    [],
+  );
+
   return (
     <Screen statusBarStyle="dark" safeAreaEdges={['left', 'right', 'bottom']}>
       {/* 10kV/400V 标签：置顶固定，不随拓扑图滚动 */}
@@ -177,8 +204,11 @@ export default function HomeScreen() {
         </View>
       </ScrollView>
 
-      {/* 缩放/手形按钮：悬浮在图上方，不随拓扑图滚动 */}
+      {/* 悬浮控制按钮：搜索 / 缩放 / 复位 / 手形，不随拓扑图滚动 */}
       <View style={[styles.floatControls, { top: insets.top + 62 }]}>
+        <Pressable style={styles.floatBtn} onPress={() => setSearchVisible(true)}>
+          <Text style={styles.floatBtnText}>🔍</Text>
+        </Pressable>
         <Pressable style={styles.floatBtn} onPress={() => topoRef.current?.zoomIn()}>
           <Text style={styles.floatBtnText}>＋</Text>
         </Pressable>
@@ -196,6 +226,54 @@ export default function HomeScreen() {
           <Text style={styles.floatBtnText}>✋</Text>
         </Pressable>
       </View>
+
+      {/* 设备搜索弹窗 */}
+      <Modal
+        visible={searchVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setSearchVisible(false)}
+      >
+        <View style={styles.searchRoot}>
+          <View style={styles.searchCard}>
+            <View style={styles.searchHeader}>
+              <TextInput
+                style={styles.searchInput}
+                value={searchQuery}
+                onChangeText={setSearchQuery}
+                placeholder={`搜索${level}设备编码或名称`}
+                placeholderTextColor="#9FB3C8"
+                autoFocus
+                returnKeyType="search"
+              />
+              <Pressable style={styles.searchCloseBtn} onPress={() => setSearchVisible(false)}>
+                <Text style={styles.searchCloseText}>取消</Text>
+              </Pressable>
+            </View>
+            {searchQuery.trim() === '' ? (
+              <Text style={styles.searchEmpty}>输入设备编码或名称开始搜索</Text>
+            ) : searchResults.length === 0 ? (
+              <Text style={styles.searchEmpty}>未找到匹配设备</Text>
+            ) : (
+              <ScrollView style={styles.searchList} keyboardShouldPersistTaps="handled">
+                {searchResults.map((d) => (
+                  <Pressable
+                    key={d.id}
+                    style={styles.searchItem}
+                    onPress={() => handleSearchSelect(d)}
+                  >
+                    <View style={styles.searchItemMain}>
+                      <Text style={styles.searchItemCode}>{d.code}</Text>
+                      <Text style={styles.searchItemName} numberOfLines={1}>{d.name}</Text>
+                    </View>
+                    <Text style={styles.searchItemType}>{DEVICE_TYPE_NAMES[d.type]}</Text>
+                  </Pressable>
+                ))}
+              </ScrollView>
+            )}
+          </View>
+        </View>
+      </Modal>
     </Screen>
   );
 }
@@ -258,5 +336,70 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 14,
     fontWeight: '800',
+  },
+  searchRoot: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.45)',
+    justifyContent: 'flex-start',
+    paddingTop: 60,
+    paddingHorizontal: 20,
+  },
+  searchCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 14,
+    maxHeight: '70%',
+  },
+  searchHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  searchInput: {
+    flex: 1,
+    height: 40,
+    borderRadius: 10,
+    backgroundColor: '#F0F4F8',
+    borderWidth: 1,
+    borderColor: '#D9E2EC',
+    paddingHorizontal: 12,
+    fontSize: 14,
+    color: '#102A43',
+  },
+  searchCloseBtn: {
+    paddingHorizontal: 6,
+    paddingVertical: 6,
+  },
+  searchCloseText: { fontSize: 14, color: '#1565C0', fontWeight: '700' },
+  searchEmpty: {
+    fontSize: 13,
+    color: '#829AB1',
+    textAlign: 'center',
+    paddingVertical: 28,
+  },
+  searchList: {
+    marginTop: 10,
+    maxHeight: 320,
+  },
+  searchItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#F7FAFC',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 6,
+  },
+  searchItemMain: { flex: 1, paddingRight: 8 },
+  searchItemCode: { fontSize: 14, fontWeight: '800', color: '#102A43' },
+  searchItemName: { fontSize: 12, color: '#486581', marginTop: 2 },
+  searchItemType: {
+    fontSize: 11,
+    color: '#829AB1',
+    backgroundColor: '#E4EAF0',
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
   },
 });
