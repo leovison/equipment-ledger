@@ -15,7 +15,7 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="index"
         options={{
-          title: '拓扑图',
+          title: '电气图',
           tabBarIcon: ({ color, size }) => (
             <Ionicons name="git-network-outline" size={size} color={color} />
           ),

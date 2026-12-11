@@ -1,11 +1,11 @@
 /**
- * 首页：电气负载分析与显示系统 - 拓扑图
- * - 10kV / 400V 拓扑单线图（母线红/蓝线、负荷红/绿指示灯）
- * - 双击设备弹出设备详情（停电/送电/详情页）
- * - 按下设备直接拖动（Visio 式）；双指缩放；手形工具平移
+ * 首页：电气负载分析与显示系统 - 电气图
+ * - 10kV / 400V 标签置顶固定，不随拓扑图滚动
+ * - 缩放/手形按钮悬浮在图上方，不随拓扑图滚动
+ * - 双击设备弹出设备详情（停电/送电/详情页）；按下设备直接拖动（Visio 式）
  * - 管理功能（新增/修改/导入/导出/失电处置/设备列表）在「管理」标签
  */
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -17,7 +17,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect } from 'expo-router';
 import { Screen } from '../../components/Screen';
-import { TopologyView } from '../../components/TopologyView';
+import { TopologyView, type TopologyViewHandle } from '../../components/TopologyView';
 import { useSafeRouter } from '../../hooks/useSafeRouter';
 import {
   loadAppData,
@@ -35,8 +35,10 @@ import { DEVICE_TYPE_NAMES, formatUpstreamRef, type AppData, type ElectricalDevi
 export default function HomeScreen() {
   const router = useSafeRouter();
   const insets = useSafeAreaInsets();
+  const topoRef = useRef<TopologyViewHandle>(null);
   const [data, setData] = useState<AppData | null>(null);
   const [level, setLevel] = useState<VoltageLevel>('10kV');
+  const [panMode, setPanMode] = useState(false);
 
   const load = useCallback(async () => {
     const d = await loadAppData();
@@ -93,7 +95,7 @@ export default function HomeScreen() {
       if (summary.affectedCodes.length > 0) {
         Alert.alert(
           `${device.code} 已${action}`,
-          `已对 ${device.code} 执行${action}操作，受影响的设备共 ${summary.affectedCodes.length} 项，已生成失电清单。`,
+          `已对 ${device.code} 执行${action}操作，受影响的设备共 ${summary.affectedCodes.length} 项，已生成失电处置清单。`,
           [
             { text: '关闭', style: 'cancel' },
             { text: '查看失电处置', onPress: () => router.push('/loss-list', {}) },
@@ -135,52 +137,65 @@ export default function HomeScreen() {
 
   return (
     <Screen statusBarStyle="dark" safeAreaEdges={['left', 'right', 'bottom']}>
+      {/* 10kV/400V 标签：置顶固定，不随拓扑图滚动 */}
+      <View style={[styles.tabs, { paddingTop: insets.top + 12 }]}>
+        {(['10kV', '400V'] as VoltageLevel[]).map((lv) => (
+          <Pressable
+            key={lv}
+            style={[styles.tab, level === lv && styles.tabActive]}
+            onPress={() => setLevel(lv)}
+          >
+            <Text style={[styles.tabText, level === lv && styles.tabTextActive]}>{lv}</Text>
+          </Pressable>
+        ))}
+        <View style={styles.statusBadge}>
+          <View style={[styles.dot, { backgroundColor: '#D32F2F' }]} />
+          <Text style={styles.statusText}>带电 {status.on}</Text>
+          <View style={[styles.dot, { backgroundColor: '#1565C0' }]} />
+          <Text style={styles.statusText}>失电 {status.off}</Text>
+        </View>
+      </View>
+
+      {/* 拓扑图（电气图）：内容超出屏幕时可上下滚动查看 */}
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={[
           styles.scrollContent,
-          { paddingTop: insets.top + 12, paddingBottom: insets.bottom + 24 },
+          { paddingBottom: insets.bottom + 24 },
         ]}
       >
-        {/* Header：标题独占一行（不再显示带电/失电配色提示） */}
-        <View style={styles.header}>
-          <Text style={styles.title}>电气负载分析与显示系统</Text>
-        </View>
-
-        {/* 电压等级切换 */}
-        <View style={styles.tabs}>
-          {(['10kV', '400V'] as VoltageLevel[]).map((lv) => (
-            <Pressable
-              key={lv}
-              style={[styles.tab, level === lv && styles.tabActive]}
-              onPress={() => setLevel(lv)}
-            >
-              <Text style={[styles.tabText, level === lv && styles.tabTextActive]}>{lv}</Text>
-            </Pressable>
-          ))}
-          <View style={styles.statusBadge}>
-            <View style={[styles.dot, { backgroundColor: '#D32F2F' }]} />
-            <Text style={styles.statusText}>带电 {status.on}</Text>
-            <View style={[styles.dot, { backgroundColor: '#1565C0' }]} />
-            <Text style={styles.statusText}>失电 {status.off}</Text>
-          </View>
-        </View>
-
-        {/* 拓扑单线图 */}
         <View style={styles.topologyCard}>
           <TopologyView
+            ref={topoRef}
             devices={levelDevices}
             onMoveDevice={moveDevice}
             energized={energized}
             level={level}
             onDevicePress={handleDevicePress}
+            onPanModeChange={setPanMode}
           />
         </View>
-
-        <Text style={styles.tip}>
-          提示：双击拓扑图中的母线/开关/变压器/负荷可查看设备详情（停电/送电/详情页）；按下设备可直接拖动调整位置；双指缩放、手形工具平移画布。新增设备、修改台账、导入清单、导出及失电处置请在底部「管理」标签操作。
-        </Text>
       </ScrollView>
+
+      {/* 缩放/手形按钮：悬浮在图上方，不随拓扑图滚动 */}
+      <View style={[styles.floatControls, { top: insets.top + 62 }]}>
+        <Pressable style={styles.floatBtn} onPress={() => topoRef.current?.zoomIn()}>
+          <Text style={styles.floatBtnText}>＋</Text>
+        </Pressable>
+        <Pressable style={styles.floatBtn} onPress={() => topoRef.current?.zoomOut()}>
+          <Text style={styles.floatBtnText}>－</Text>
+        </Pressable>
+        <Pressable style={styles.floatBtn} onPress={() => topoRef.current?.zoomReset()}>
+          <Text style={styles.floatBtnText}>复位</Text>
+        </Pressable>
+        <Pressable
+          style={[styles.floatBtn, panMode && styles.floatBtnActive]}
+          onPress={() => topoRef.current?.togglePanMode()}
+          hitSlop={6}
+        >
+          <Text style={styles.floatBtnText}>✋</Text>
+        </Pressable>
+      </View>
     </Screen>
   );
 }
@@ -188,33 +203,28 @@ export default function HomeScreen() {
 const styles = StyleSheet.create({
   scroll: { flex: 1 },
   scrollContent: { paddingHorizontal: 16 },
-  header: {
-    marginTop: 2,
-  },
-  title: { fontSize: 18, fontWeight: '800', color: '#102A43' },
   tabs: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginTop: 16,
-    backgroundColor: '#E4EAF0',
-    borderRadius: 12,
-    padding: 4,
-    gap: 4,
+    paddingHorizontal: 16,
+    paddingBottom: 6,
+    backgroundColor: '#FFFFFF',
   },
   tab: {
     flex: 1,
-    paddingVertical: 8,
+    paddingVertical: 7,
     borderRadius: 9,
     alignItems: 'center',
+    backgroundColor: '#E4EAF0',
   },
-  tabActive: { backgroundColor: '#FFFFFF', shadowColor: '#000', shadowOpacity: 0.08, shadowRadius: 4, elevation: 2 },
-  tabText: { fontSize: 14, fontWeight: '600', color: '#627D98' },
-  tabTextActive: { color: '#102A43', fontWeight: '700' },
+  tabActive: { backgroundColor: '#102A43' },
+  tabText: { fontSize: 13, fontWeight: '600', color: '#627D98' },
+  tabTextActive: { color: '#FFFFFF', fontWeight: '700' },
   statusBadge: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingRight: 8,
-    paddingLeft: 4,
+    paddingLeft: 10,
     gap: 4,
   },
   dot: { width: 8, height: 8, borderRadius: 4, marginLeft: 6 },
@@ -228,5 +238,25 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     overflow: 'hidden',
   },
-  tip: { marginTop: 20, fontSize: 11, color: '#829AB1', lineHeight: 16 },
+  floatControls: {
+    position: 'absolute',
+    right: 10,
+    gap: 6,
+  },
+  floatBtn: {
+    width: 40,
+    height: 34,
+    borderRadius: 8,
+    backgroundColor: 'rgba(16, 42, 67, 0.85)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  floatBtnActive: {
+    backgroundColor: '#1565C0',
+  },
+  floatBtnText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '800',
+  },
 });

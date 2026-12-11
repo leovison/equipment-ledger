@@ -1,6 +1,6 @@
 /**
  * 管理页：设备台账管理
- * - 操作入口：新增设备 / 修改台账 / 导入清单 / 导出台账 / 失电处置
+ * - 操作入口固定顶部一行：新增设备 / 修改台账 / 导入清单 / 导出台账 / 失电处置
  * - 按柜号排序的全部设备网格清单（编码、名称、类型、柜号、带电状态）
  * - 点击设备弹出详情（停电/送电/详情页）
  */
@@ -128,42 +128,36 @@ export default function ManageScreen() {
 
   return (
     <Screen statusBarStyle="dark" safeAreaEdges={['left', 'right', 'bottom']}>
+      {/* 操作按钮：固定顶部一行，不随设备列表滚动 */}
+      <View style={[styles.actionBar, { paddingTop: insets.top + 10 }]}>
+        <Pressable
+          style={[styles.actionBtn, styles.actionBtnPrimary]}
+          onPress={() => router.push('/edit', { add: '1' })}
+        >
+          <Text style={[styles.actionBtnText, styles.actionBtnTextPrimary]}>新增</Text>
+        </Pressable>
+        <Pressable style={styles.actionBtn} onPress={() => router.push('/edit', {})}>
+          <Text style={styles.actionBtnText}>修改</Text>
+        </Pressable>
+        <Pressable style={styles.actionBtn} onPress={() => router.push('/import-data', {})}>
+          <Text style={styles.actionBtnText}>导入</Text>
+        </Pressable>
+        <Pressable style={styles.actionBtn} onPress={handleExport} disabled={exporting}>
+          <Text style={styles.actionBtnText}>{exporting ? '…' : '导出'}</Text>
+        </Pressable>
+        <Pressable style={[styles.actionBtn, styles.actionBtnWarn]} onPress={() => router.push('/loss-list', {})}>
+          <Text style={styles.actionBtnText}>失电处置</Text>
+        </Pressable>
+      </View>
+
+      {/* 设备网格清单（按柜号排序，全部设备） */}
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={[
           styles.scrollContent,
-          { paddingTop: insets.top + 12, paddingBottom: insets.bottom + 24 },
+          { paddingBottom: insets.bottom + 24 },
         ]}
       >
-        {/* Header */}
-        <View style={styles.header}>
-          <Text style={styles.title}>设备管理</Text>
-          <Text style={styles.subtitle}>新增设备 · 修改台账 · 导入清单 · 导出台账 · 失电处置</Text>
-        </View>
-
-        {/* 操作按钮：新增 / 修改 / 导入 / 导出 / 失电处置 */}
-        <View style={styles.actionRow}>
-          <Pressable
-            style={[styles.actionBtn, styles.actionBtnPrimary]}
-            onPress={() => router.push('/edit', { add: '1' })}
-          >
-            <Text style={[styles.actionBtnText, styles.actionBtnTextPrimary]}>新增</Text>
-          </Pressable>
-          <Pressable style={styles.actionBtn} onPress={() => router.push('/edit', {})}>
-            <Text style={styles.actionBtnText}>修改</Text>
-          </Pressable>
-          <Pressable style={styles.actionBtn} onPress={() => router.push('/import-data', {})}>
-            <Text style={styles.actionBtnText}>导入</Text>
-          </Pressable>
-          <Pressable style={styles.actionBtn} onPress={handleExport} disabled={exporting}>
-            <Text style={styles.actionBtnText}>{exporting ? '导出中…' : '导出'}</Text>
-          </Pressable>
-          <Pressable style={[styles.actionBtn, styles.actionBtnWarn]} onPress={() => router.push('/loss-list', {})}>
-            <Text style={styles.actionBtnText}>失电处置</Text>
-          </Pressable>
-        </View>
-
-        {/* 设备网格清单（按柜号排序，全部设备） */}
         <View style={styles.listHeader}>
           <Text style={styles.listTitle}>设备清单（按柜号排序）</Text>
           <Text style={styles.listCount}>共 {sortedDevices.length} 台</Text>
@@ -200,10 +194,6 @@ export default function ManageScreen() {
             })}
           </View>
         )}
-
-        <Text style={styles.tip}>
-          提示：点击设备可查看详情（停电/送电/详情页）；导出为 CSV 文件，可通过系统分享面板保存；拓扑图调整与停送电模拟请在「拓扑图」标签操作。
-        </Text>
       </ScrollView>
     </Screen>
   );
@@ -212,17 +202,18 @@ export default function ManageScreen() {
 const styles = StyleSheet.create({
   scroll: { flex: 1 },
   scrollContent: { paddingHorizontal: 16 },
-  header: {
-    marginTop: 2,
+  actionBar: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingBottom: 8,
+    backgroundColor: '#FFFFFF',
   },
-  title: { fontSize: 18, fontWeight: '800', color: '#102A43' },
-  subtitle: { fontSize: 12, color: '#627D98', marginTop: 4, lineHeight: 16 },
-  actionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 16 },
   actionBtn: {
-    width: '31%',
+    flex: 1,
     alignItems: 'center',
-    paddingVertical: 11,
-    borderRadius: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
     borderWidth: 1,
     borderColor: '#BCCCDC',
     backgroundColor: '#F0F4F8',
@@ -235,13 +226,13 @@ const styles = StyleSheet.create({
     backgroundColor: '#FDECEA',
     borderColor: '#F3B8B0',
   },
-  actionBtnText: { fontSize: 14, fontWeight: '700', color: '#334E68' },
+  actionBtnText: { fontSize: 12, fontWeight: '700', color: '#334E68' },
   actionBtnTextPrimary: { color: '#FFFFFF' },
   listHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginTop: 20,
+    marginTop: 12,
     marginBottom: 8,
   },
   listTitle: { fontSize: 15, fontWeight: '700', color: '#102A43' },
@@ -282,5 +273,4 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   emptyText: { fontSize: 13, color: '#829AB1' },
-  tip: { marginTop: 20, fontSize: 11, color: '#829AB1', lineHeight: 16 },
 });

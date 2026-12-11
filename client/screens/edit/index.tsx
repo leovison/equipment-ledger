@@ -427,6 +427,7 @@ export default function EditScreen() {
       >
         <KeyboardAvoidingView style={styles.modalRoot} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
           <View style={styles.modalCard}>
+            <ScrollView style={styles.modalScroll} contentContainerStyle={styles.modalScrollContent} keyboardShouldPersistTaps="handled">
             <Text style={styles.modalTitle}>{editingId ? `修改设备 ${form.code}` : '新增设备'}</Text>
 
             <Text style={styles.label}>编码 *</Text>
@@ -551,6 +552,7 @@ export default function EditScreen() {
                 <Text style={styles.modalBtnTextOk}>{editingId ? '保存修改' : '确认新增'}</Text>
               </Pressable>
             </View>
+            </ScrollView>
           </View>
         </KeyboardAvoidingView>
       </Modal>
@@ -756,9 +758,14 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
+    maxHeight: '92%',
+  },
+  modalScroll: {
+    flexShrink: 1,
+  },
+  modalScrollContent: {
     padding: 20,
     paddingBottom: 32,
-    maxHeight: '92%',
   },
   modalTitle: { fontSize: 17, fontWeight: '800', color: '#102A43', marginBottom: 14 },
   label: { fontSize: 12, fontWeight: '700', color: '#486581', marginTop: 10, marginBottom: 5 },

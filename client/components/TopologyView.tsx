@@ -8,12 +8,12 @@
  *
  * 交互：
  * - 捏合/双指拖动：地图式缩放平移（1x~4x）
- * - 右上角按钮：放大 / 缩小 / 复位，复位下方固定手形工具按钮（仅手型图标）
+ * - 缩放/手形控制按钮由外层悬浮渲染（不随拓扑图滚动）
  * - 双击图符：弹出设备详情（停电/送电/详情页操作）
  * - 按下图符直接拖动（Visio 式）；手形工具模式下任意位置单指平移画布
  * - 设备文字标签显示在图符上方空白处，带半透明白底板防遮挡
  */
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { forwardRef, useCallback, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { View, Text, StyleSheet, useWindowDimensions, Pressable } from 'react-native';
 import Svg, { G, Line, Rect, Circle, Path, Text as SvgText } from 'react-native-svg';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
@@ -21,7 +21,6 @@ import Animated, {
   useSharedValue,
   useAnimatedStyle,
   useAnimatedReaction,
-  withTiming,
   runOnJS,
 } from 'react-native-reanimated';
 import type { ElectricalDevice, VoltageLevel } from '../lib/electrical/types';
@@ -61,6 +60,16 @@ interface Props {
   onDevicePress: (device: ElectricalDevice) => void;
   /** 拖动设备结束回调（新坐标，百分比；父组件持久化后设备坐标随连线更新） */
   onMoveDevice?: (device: ElectricalDevice, x: number, y: number) => void;
+  /** 手形模式切换回调（true=进入平移模式），供外部悬浮按钮高亮 */
+  onPanModeChange?: (pan: boolean) => void;
+}
+
+/** 通过 ref 暴露给外部悬浮按钮的控制方法 */
+export interface TopologyViewHandle {
+  zoomIn: () => void;
+  zoomOut: () => void;
+  zoomReset: () => void;
+  togglePanMode: () => void;
 }
 
 const CANVAS_HEIGHT = 560;
@@ -85,7 +94,10 @@ function textWidth(text: string, fontSize: number): number {
   return w;
 }
 
-export function TopologyView({ devices, energized, level, onDevicePress, onMoveDevice }: Props) {
+export const TopologyView = forwardRef<TopologyViewHandle, Props>(function TopologyView(
+  { devices, energized, level, onDevicePress, onMoveDevice, onPanModeChange },
+  ref,
+) {
   const { width: windowWidth } = useWindowDimensions();
   const [containerWidth, setContainerWidth] = useState(0);
 
@@ -567,11 +579,6 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
     ],
   }));
 
-  /** 缩放按钮透明度：有缩放操作时显示，复位后恢复透明 */
-  const zoomControlsStyle = useAnimatedStyle(() => ({
-    opacity: withTiming(zoomVisible.value, { duration: 200 }),
-  }));
-
   /** 当缩放复位回 1 时隐藏按钮 */
   useAnimatedReaction(
     () => scale.value,
@@ -630,8 +637,19 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
 
   /** 手形工具按钮：进入后像 PDF/AutoCAD 一样单指自由平移画面（任意位置、未缩放也可），再次点击退出 */
   const togglePanMode = useCallback(() => {
-    setViewMode((m) => (m === 'pan' ? 'default' : 'pan'));
-  }, []);
+    setViewMode((m) => {
+      const next = m === 'pan' ? 'default' : 'pan';
+      onPanModeChange?.(next === 'pan');
+      return next;
+    });
+  }, [onPanModeChange]);
+
+  useImperativeHandle(ref, () => ({ zoomIn, zoomOut, zoomReset, togglePanMode }), [
+    zoomIn,
+    zoomOut,
+    zoomReset,
+    togglePanMode,
+  ]);
 
   if (devices.length === 0) {
     return (
@@ -701,10 +719,6 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
 
   return (
     <View style={styles.container} onLayout={onLayout}>
-      <View style={styles.legendRow}>
-        <Text style={styles.legendLevel}>{level}</Text>
-      </View>
-
       <View style={[styles.canvasWrap, { height }]}>
         <GestureDetector gesture={composed}>
           <Animated.View style={[styles.canvasInner, canvasStyle]}>
@@ -890,34 +904,10 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
           </Animated.View>
         </GestureDetector>
 
-        {/* 缩放控制按钮（类似地图软件）：平时透明隐藏，发生缩放操作后显示 */}
-        <Animated.View
-          style={[styles.zoomControls, zoomControlsStyle]}
-          pointerEvents={zoomActive ? 'auto' : 'none'}
-        >
-          <Pressable style={styles.zoomBtn} onPress={zoomIn}>
-            <Text style={styles.zoomBtnText}>＋</Text>
-          </Pressable>
-          <Pressable style={styles.zoomBtn} onPress={zoomOut}>
-            <Text style={styles.zoomBtnText}>－</Text>
-          </Pressable>
-          <Pressable style={styles.zoomBtn} onPress={zoomReset}>
-            <Text style={styles.zoomBtnText}>复位</Text>
-          </Pressable>
-        </Animated.View>
-
-        {/* 手形工具按钮：固定在复位按钮下方，仅显示手型图标；进入后任意位置单指平移画布 */}
-        <Pressable
-          style={[styles.modeBtnFixed, viewMode === 'pan' && styles.modeBtnFixedActive]}
-          onPress={togglePanMode}
-          hitSlop={6}
-        >
-          <Text style={styles.modeBtnFixedText}>✋</Text>
-        </Pressable>
       </View>
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   container: {
@@ -934,56 +924,6 @@ const styles = StyleSheet.create({
   },
   canvasInner: {
     width: '100%',
-  },
-  legendRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    paddingHorizontal: 4,
-    paddingVertical: 8,
-    gap: 10,
-  },
-  legendLevel: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#263238',
-  },
-  zoomControls: {
-    position: 'absolute',
-    right: 10,
-    top: 10,
-    gap: 6,
-  },
-  zoomBtn: {
-    width: 40,
-    height: 34,
-    borderRadius: 8,
-    backgroundColor: 'rgba(16, 42, 67, 0.85)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  zoomBtnText: {
-    color: '#FFFFFF',
-    fontSize: 14,
-    fontWeight: '800',
-  },
-  modeBtnFixed: {
-    position: 'absolute',
-    right: 10,
-    top: 130,
-    width: 40,
-    height: 34,
-    borderRadius: 8,
-    backgroundColor: 'rgba(16, 42, 67, 0.78)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  modeBtnFixedActive: {
-    backgroundColor: '#1565C0',
-  },
-  modeBtnFixedText: {
-    color: '#FFFFFF',
-    fontSize: 16,
   },
   pickerOverlay: {
     flex: 1,
