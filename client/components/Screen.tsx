@@ -26,6 +26,7 @@ import {
   KeyboardAwareFlatList,
   KeyboardAwareSectionList
 } from 'react-native-keyboard-aware-scroll-view';
+import { ScrollView as RNGHScrollView } from 'react-native-gesture-handler';
 
 /**
  * # Screen 组件使用指南
@@ -212,7 +213,7 @@ const RawScreen = ({
       // 仅识别“垂直”滚动容器；横向滚动不视为页面已处理垂直滚动
       // eslint-disable-next-line react/prop-types
       const isHorizontal = !!(props && props.horizontal === true);
-      if ((t === ScrollView || t === FlatList || t === SectionList) && !isHorizontal) return true;
+      if ((t === ScrollView || t === FlatList || t === SectionList || t === RNGHScrollView) && !isHorizontal) return true;
       const c: React.ReactNode | undefined = props && 'children' in props
         ? (props.children as React.ReactNode)
         : undefined;
@@ -280,7 +281,7 @@ const RawScreen = ({
       const t = el.type;
       const elementProps = ((el as React.ReactElement).props ?? {}) as Record<string, unknown>;
       const isHorizontal = !!elementProps.horizontal;
-      return (t === ScrollView || t === FlatList || t === SectionList) && !isHorizontal;
+      return (t === ScrollView || t === FlatList || t === SectionList || t === RNGHScrollView) && !isHorizontal;
     };
 
     const wrapIfNeeded = (el: React.ReactElement<any, any>, idx?: number): React.ReactElement => {

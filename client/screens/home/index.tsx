@@ -18,6 +18,7 @@ import {
 } from 'react-native';
 import { ScrollView } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useWindowDimensions } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { Screen } from '../../components/Screen';
 import { TopologyView, type TopologyViewHandle } from '../../components/TopologyView';
@@ -38,6 +39,9 @@ import { DEVICE_TYPE_NAMES, formatUpstreamRef, type AppData, type ElectricalDevi
 export default function HomeScreen() {
   const router = useSafeRouter();
   const insets = useSafeAreaInsets();
+  const { height: windowHeight } = useWindowDimensions();
+  // 拓扑图可视高度：屏幕高度减去顶部状态栏/标题与底部留白，用于初始 fit 全部图形
+  const viewH = Math.max(200, windowHeight - insets.top - 150);
   const topoRef = useRef<TopologyViewHandle>(null);
   const [data, setData] = useState<AppData | null>(null);
   const [level, setLevel] = useState<VoltageLevel>('10kV');
@@ -200,6 +204,7 @@ export default function HomeScreen() {
             level={level}
             onDevicePress={handleDevicePress}
             onPanModeChange={setPanMode}
+            viewportHeight={viewH}
           />
         </View>
       </ScrollView>

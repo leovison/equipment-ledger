@@ -110,12 +110,17 @@ export default function EditScreen() {
 
   // 自动打开弹窗：add=1 新增（管理页「新增」按钮）；deviceId 编辑指定设备（详情页「修改」按钮，直接进入编辑界面）
   const autoOpenedRef = useRef(false);
+  const addOpenedRef = useRef(false);
   useEffect(() => {
     if (params.add === '1') {
+      // 防重复：弹窗打开后立即清除参数与标记，避免新增未确认时再次触发打开
+      if (addOpenedRef.current) return;
+      addOpenedRef.current = true;
       const t = setTimeout(() => {
         setEditingId(null);
         setForm(emptyForm(level));
         setModalVisible(true);
+        router.setParams({ add: undefined });
       }, 350);
       return () => clearTimeout(t);
     }
@@ -128,6 +133,7 @@ export default function EditScreen() {
       setEditingId(target.id);
       setForm(formFromDevice(target));
       setModalVisible(true);
+      router.setParams({ deviceId: undefined });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [params.add, params.deviceId, data]);
@@ -226,6 +232,8 @@ export default function EditScreen() {
         });
       }
     } else {
+      // 就近上游设备布置：找到第一个有效上游设备，布置在其下方（画布支持任意拓展）；无上游时用默认位置
+      const upDev = data.devices.find((d) => ups.some((u) => upstreamCodeOf(u) === d.code));
       const newDevice: ElectricalDevice = {
         id: `dev_${code}_${Date.now()}`,
         code,
@@ -238,8 +246,8 @@ export default function EditScreen() {
         disposal: form.disposal.trim() || undefined,
         remark: form.remark.trim() || undefined,
         switchedOn: true,
-        x: defaultX(form.type, data.devices.filter((d) => d.voltageLevel === form.voltageLevel && d.type === form.type).length),
-        y: defaultY(form.type),
+        x: upDev ? upDev.x : defaultX(form.type, data.devices.filter((d) => d.voltageLevel === form.voltageLevel && d.type === form.type).length),
+        y: upDev ? upDev.y + 18 : defaultY(form.type),
       };
       nextDevices = [...data.devices, newDevice];
     }

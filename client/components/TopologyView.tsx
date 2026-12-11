@@ -14,7 +14,7 @@
  * - 按下图符直接拖动（Visio 式）；手形工具模式下任意位置单指平移画布
  * - 设备文字标签显示在图符上方空白处，带半透明白底板防遮挡
  */
-import React, { forwardRef, useCallback, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { View, Text, StyleSheet, useWindowDimensions, Pressable } from 'react-native';
 import Svg, { G, Line, Rect, Circle, Path, Text as SvgText } from 'react-native-svg';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
@@ -59,6 +59,8 @@ interface Props {
   energized: Map<string, boolean>;
   /** 电压等级（用于图例与标题） */
   level: VoltageLevel;
+  /** 可视视口高度（外层传入，用于初始 fit 全部图形；缺省用容器高度） */
+  viewportHeight?: number;
   /** 双击设备回调（返回该设备） */
   onDevicePress: (device: ElectricalDevice) => void;
   /** 拖动设备结束回调（新坐标，百分比；父组件持久化后设备坐标随连线更新） */
@@ -100,39 +102,61 @@ function textWidth(text: string, fontSize: number): number {
 }
 
 export const TopologyView = forwardRef<TopologyViewHandle, Props>(function TopologyView(
-  { devices, energized, level, onDevicePress, onMoveDevice, onPanModeChange },
+  { devices, energized, level, onDevicePress, onMoveDevice, onPanModeChange, viewportHeight },
   ref,
 ) {
   const { width: windowWidth } = useWindowDimensions();
   const [containerWidth, setContainerWidth] = useState(0);
+  const [containerHeight, setContainerHeight] = useState(0);
 
-  const onLayout = useCallback((e: { nativeEvent: { layout: { width: number } } }) => {
+  const onLayout = useCallback((e: { nativeEvent: { layout: { width: number; height: number } } }) => {
     setContainerWidth(e.nativeEvent.layout.width);
+    setContainerHeight(e.nativeEvent.layout.height);
   }, []);
 
+  // 任意拓展（Visio 式）：设备 x/y 允许超出 0-100，画布按设备实际范围扩展
+  const minX = useMemo(() => {
+    let m = 0;
+    for (const d of devices) if (d.x < m) m = d.x;
+    return m;
+  }, [devices]);
+  const maxX = useMemo(() => {
+    let m = 100;
+    for (const d of devices) if (d.x > m) m = d.x;
+    return m;
+  }, [devices]);
+  const minY = useMemo(() => {
+    let m = 0;
+    for (const d of devices) if (d.y < m) m = d.y;
+    return m;
+  }, [devices]);
+  const maxY = useMemo(() => {
+    let m = 100;
+    for (const d of devices) if (d.y > m) m = d.y;
+    return m;
+  }, [devices]);
+
   const width = useMemo(() => {
-    // 画布自动扩展：按同一深度行最多设备数计算最小宽度，设备多时画布变宽，
-    // 设备少时保持容器宽度，避免所有设备挤在固定宽度内导致标签/线条重叠
+    // 画布自动扩展：按设备 x 实际范围（可超出 0-100）+ 同行最多设备数计算最小宽度
     const countByRow = new Map<number, number>();
     for (const d of devices) {
       countByRow.set(d.y, (countByRow.get(d.y) ?? 0) + 1);
     }
     const maxRowCount = Math.max(1, ...countByRow.values());
     const base = containerWidth > 0 ? containerWidth : Math.min(windowWidth - 32, 420);
-    return Math.max(base, maxRowCount * SLOT_WIDTH);
-  }, [containerWidth, windowWidth, devices]);
+    return Math.max(base, (base * (maxX - minX)) / 100, maxRowCount * SLOT_WIDTH);
+  }, [containerWidth, windowWidth, devices, minX, maxX]);
 
-  // 画布自动扩展：高度随拓扑最大深度（设备最大 y）动态增长，层级多时画布变高
+  // 画布自动扩展：高度按设备 y 实际范围（可超出 0-100）动态增长
   const height = useMemo(() => {
-    const maxY = devices.reduce((m, d) => Math.max(m, d.y), 0);
-    return Math.max(CANVAS_HEIGHT, TOP_PAD * 2 + (maxY / 100) * 900 + 70);
-  }, [devices]);
+    return Math.max(CANVAS_HEIGHT, TOP_PAD * 2 + ((maxY - minY) / 100) * 900 + 70);
+  }, [devices, minY, maxY]);
 
   const px = useCallback(
-    (v: number) => (v / 100) * width,
-    [width],
+    (v: number) => ((v - minX) / 100) * width,
+    [width, minX],
   );
-  const py = useCallback((v: number) => TOP_PAD + (v / 100) * (height - TOP_PAD * 2), [height]);
+  const py = useCallback((v: number) => TOP_PAD + ((v - minY) / 100) * (height - TOP_PAD * 2), [height, minY]);
 
   const edges = useMemo(() => {
     const byCode = new Map<string, ElectricalDevice>();
@@ -525,8 +549,8 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
           runOnJS(setDraggingDeviceId)(d.id);
           const kx = 100 / width;
           const ky = 100 / (height - TOP_PAD * 2);
-          const nx = Math.min(100, Math.max(0, Math.round((st.x0 + e.translationX * kx) / GRID) * GRID));
-          const ny = Math.min(100, Math.max(0, Math.round((st.y0 + e.translationY * ky) / GRID) * GRID));
+          const nx = Math.round((st.x0 + e.translationX * kx) / GRID) * GRID;
+          const ny = Math.round((st.y0 + e.translationY * ky) / GRID) * GRID;
           runOnJS(updateDrag)(d.id, nx, ny);
         })
         .onEnd((e) => {
@@ -538,8 +562,8 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
           } else {
             const kx = 100 / width;
             const ky = 100 / (height - TOP_PAD * 2);
-            const nx = Math.min(100, Math.max(0, Math.round((st.x0 + e.translationX * kx) / GRID) * GRID));
-            const ny = Math.min(100, Math.max(0, Math.round((st.y0 + e.translationY * ky) / GRID) * GRID));
+            const nx = Math.round((st.x0 + e.translationX * kx) / GRID) * GRID;
+            const ny = Math.round((st.y0 + e.translationY * ky) / GRID) * GRID;
             runOnJS(commitDrag)(d.id, nx, ny);
           }
           dragSV.value = null;
@@ -607,6 +631,26 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
     ],
   }));
 
+  /** 初始 fit：数据/视口就绪后自动缩放显示全部图形（适当缩小），用户手动缩放后停止自动 fit */
+  const fitEnabled = useRef(true);
+  useEffect(() => {
+    if (!fitEnabled.current) return;
+    if (containerWidth <= 0 || width <= 0 || height <= 0) return;
+    const vh = viewportHeight && viewportHeight > 0 ? viewportHeight : containerHeight;
+    if (vh <= 0) return;
+    const fs = Math.min(containerWidth / width, vh / height, 1);
+    scale.value = fs;
+    savedScale.value = fs;
+    tx.value = (containerWidth - width * fs) / 2;
+    ty.value = (vh - height * fs) / 2;
+    savedTx.value = tx.value;
+    savedTy.value = ty.value;
+    if (fs < 1) {
+      zoomVisible.value = 1;
+      runOnJS(setZoomActive)(true);
+    }
+  }, [containerWidth, containerHeight, viewportHeight, width, height, scale, tx, ty, savedScale, savedTx, savedTy]);
+
   /** 当缩放复位回 1 时隐藏按钮 */
   useAnimatedReaction(
     () => scale.value,
@@ -620,6 +664,7 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
   );
 
   const zoomIn = useCallback(() => {
+    fitEnabled.current = false;
     zoomVisible.value = 1;
     runOnJS(setZoomActive)(true);
     const newScale = Math.min(MAX_SCALE, Math.round(scale.value * 1.25 * 100) / 100);
@@ -637,6 +682,7 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
   }, [scale, savedScale, tx, ty, savedTx, savedTy, zoomVisible, width, height, clampTxTy]);
 
   const zoomOut = useCallback(() => {
+    fitEnabled.current = false;
     zoomVisible.value = 1;
     runOnJS(setZoomActive)(true);
     const newScale = Math.max(MIN_SCALE, Math.round((scale.value / 1.25) * 100) / 100);
@@ -653,6 +699,7 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
   }, [scale, savedScale, tx, ty, savedTx, savedTy, zoomVisible, width, height, clampTxTy]);
 
   const zoomReset = useCallback(() => {
+    fitEnabled.current = false;
     scale.value = 1;
     savedScale.value = 1;
     tx.value = 0;
@@ -665,6 +712,7 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
 
   /** 手形工具按钮：进入后像 PDF/AutoCAD 一样单指自由平移画面（任意位置、未缩放也可），再次点击退出 */
   const togglePanMode = useCallback(() => {
+    fitEnabled.current = false;
     setViewMode((m) => {
       const next = m === 'pan' ? 'default' : 'pan';
       onPanModeChange?.(next === 'pan');
@@ -675,13 +723,14 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
   /** 搜索定位：居中放大到目标设备并高亮底色，3 秒后自动取消高亮 */
   const focusDevice = useCallback(
     (deviceId: string) => {
+      fitEnabled.current = false;
       const dev = devices.find((d) => d.id === deviceId);
       if (!dev) return;
       const targetScale = 1.6;
       scale.value = targetScale;
       savedScale.value = targetScale;
-      const cx = (dev.x / 100) * width;
-      const cy = (dev.y / 100) * height;
+      const cx = px(dev.x);
+      const cy = py(dev.y);
       const nx = width / 2 - cx * targetScale;
       const ny = height / 2 - cy * targetScale;
       tx.value = Math.min(0, Math.max(width - width * targetScale, nx));
@@ -691,7 +740,7 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
       setHighlightId(deviceId);
       setTimeout(() => setHighlightId(null), 3000);
     },
-    [devices, width, height, scale, tx, ty, savedScale, savedTx, savedTy],
+    [devices, width, height, px, py, scale, tx, ty, savedScale, savedTx, savedTy],
   );
 
   useImperativeHandle(ref, () => ({ zoomIn, zoomOut, zoomReset, togglePanMode, focusDevice }), [
