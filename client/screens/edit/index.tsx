@@ -5,7 +5,7 @@
  * - 编辑设备：允许修改任何信息，保存前弹出确认框
  * - 删除设备：须从下游逐级往上删除，不能直接删除仍有下游的设备
  */
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   View,
   Text,
@@ -47,6 +47,10 @@ interface FormState {
   upstreamCodes: string[];
   cabinetNo: string;
   position: string;
+  /** 失电处置措施（预案） */
+  disposal: string;
+  /** 备注 */
+  remark: string;
 }
 
 function emptyForm(level: VoltageLevel): FormState {
@@ -58,6 +62,8 @@ function emptyForm(level: VoltageLevel): FormState {
     upstreamCodes: [''],
     cabinetNo: '',
     position: '',
+    disposal: '',
+    remark: '',
   };
 }
 
@@ -70,13 +76,15 @@ function formFromDevice(d: ElectricalDevice): FormState {
     upstreamCodes: d.upstreamCodes.length > 0 ? d.upstreamCodes : [''],
     cabinetNo: d.cabinetNo ?? '',
     position: d.position ?? '',
+    disposal: d.disposal ?? '',
+    remark: d.remark ?? '',
   };
 }
 
 export default function EditScreen() {
   const router = useSafeRouter();
   const insets = useSafeAreaInsets();
-  const params = useSafeSearchParams<{ level?: VoltageLevel }>();
+  const params = useSafeSearchParams<{ level?: VoltageLevel; add?: string }>();
   const initialLevel: VoltageLevel =
     params.level === '400V' ? '400V' : '10kV';
 
@@ -99,6 +107,19 @@ export default function EditScreen() {
       void load();
     }, [load]),
   );
+
+  // 管理页「新增」按钮通过 add=1 跳转：数据加载完成后自动打开新增弹窗
+  useEffect(() => {
+    if (params.add === '1') {
+      const t = setTimeout(() => {
+        setEditingId(null);
+        setForm(emptyForm(level));
+        setModalVisible(true);
+      }, 350);
+      return () => clearTimeout(t);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params.add]);
 
   const levelDevices = useMemo(() => {
     if (!data) return [];
@@ -176,6 +197,8 @@ export default function EditScreen() {
           upstreamCodes: ups,
           cabinetNo: form.cabinetNo.trim() || undefined,
           position: form.position.trim() || undefined,
+          disposal: form.disposal.trim() || undefined,
+          remark: form.remark.trim() || undefined,
         } as ElectricalDevice;
       });
       // 若编码被修改，更新所有下游设备的 upstreamCodes 引用
@@ -201,6 +224,8 @@ export default function EditScreen() {
         upstreamCodes: ups,
         cabinetNo: form.cabinetNo.trim() || undefined,
         position: form.position.trim() || undefined,
+        disposal: form.disposal.trim() || undefined,
+        remark: form.remark.trim() || undefined,
         switchedOn: true,
         x: defaultX(form.type, data.devices.filter((d) => d.voltageLevel === form.voltageLevel && d.type === form.type).length),
         y: defaultY(form.type),
@@ -211,8 +236,8 @@ export default function EditScreen() {
     Alert.alert(
       isEditing ? '确认修改' : '确认新增',
       isEditing
-        ? `将保存对设备 "${code}" 的以下修改：\n名称：${form.name.trim()}\n类型：${DEVICE_TYPE_NAMES[form.type]}\n电压等级：${form.voltageLevel}\n上游：${ups.length > 0 ? ups.map((u) => formatUpstreamRef(u)).join('、') : '无（电源）'}\n柜号：${form.cabinetNo.trim() || '—'}\n位置：${form.position.trim() || '—'}`
-        : `将新增设备：\n编码：${code}\n名称：${form.name.trim()}\n类型：${DEVICE_TYPE_NAMES[form.type]}\n电压等级：${form.voltageLevel}\n上游：${ups.length > 0 ? ups.map((u) => formatUpstreamRef(u)).join('、') : '无（电源）'}`,
+        ? `将保存对设备 "${code}" 的以下修改：\n名称：${form.name.trim()}\n类型：${DEVICE_TYPE_NAMES[form.type]}\n电压等级：${form.voltageLevel}\n上游：${ups.length > 0 ? ups.map((u) => formatUpstreamRef(u)).join('、') : '无（电源）'}\n柜号：${form.cabinetNo.trim() || '—'}\n位置：${form.position.trim() || '—'}\n处置措施：${form.disposal.trim() || '—'}\n备注：${form.remark.trim() || '—'}`
+        : `将新增设备：\n编码：${code}\n名称：${form.name.trim()}\n类型：${DEVICE_TYPE_NAMES[form.type]}\n电压等级：${form.voltageLevel}\n上游：${ups.length > 0 ? ups.map((u) => formatUpstreamRef(u)).join('、') : '无（电源）'}\n处置措施：${form.disposal.trim() || '—'}\n备注：${form.remark.trim() || '—'}`,
       [
         { text: '取消', style: 'cancel' },
         {
@@ -496,6 +521,26 @@ export default function EditScreen() {
               onChangeText={(v) => setFormField('position', v)}
               placeholder="如 10kV 开关室"
               placeholderTextColor="#9FB3C8"
+            />
+
+            <Text style={styles.label}>处置措施（失电预案）</Text>
+            <TextInput
+              style={styles.input}
+              value={form.disposal}
+              onChangeText={(v) => setFormField('disposal', v)}
+              placeholder="如 联系值班人员现场核查，恢复前禁止送电"
+              placeholderTextColor="#9FB3C8"
+              multiline
+            />
+
+            <Text style={styles.label}>备注</Text>
+            <TextInput
+              style={styles.input}
+              value={form.remark}
+              onChangeText={(v) => setFormField('remark', v)}
+              placeholder="如 该开关为联络开关，双电源供电"
+              placeholderTextColor="#9FB3C8"
+              multiline
             />
 
             <View style={styles.modalActions}>

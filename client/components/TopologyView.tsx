@@ -8,7 +8,7 @@
  *
  * 交互：
  * - 捏合/双指拖动：地图式缩放平移（1x~4x）
- * - 右上角按钮：放大 / 缩小 / 复位
+ * - 右上角按钮：放大 / 缩小 / 复位，复位下方固定手形工具按钮（仅手型图标）
  * - 双击图符：弹出设备详情（停电/送电/详情页操作）
  * - 按下图符直接拖动（Visio 式）；手形工具模式下任意位置单指平移画布
  * - 设备文字标签显示在图符上方空白处，带半透明白底板防遮挡
@@ -702,22 +702,7 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
   return (
     <View style={styles.container} onLayout={onLayout}>
       <View style={styles.legendRow}>
-        <View style={styles.legendItem}>
-          <View style={[styles.legendDot, { backgroundColor: COLOR_ON }]} />
-          <Text style={styles.legendText}>带电</Text>
-        </View>
-        <View style={styles.legendItem}>
-          <View style={[styles.legendDot, { backgroundColor: COLOR_OFF }]} />
-          <Text style={styles.legendText}>停电</Text>
-        </View>
-        <View style={styles.legendItem}>
-          <View style={[styles.legendDot, { backgroundColor: COLOR_LOAD_OFF }]} />
-          <Text style={styles.legendText}>负荷失电(绿)</Text>
-        </View>
         <Text style={styles.legendLevel}>{level}</Text>
-        <View style={styles.zoomHint}>
-          <Text style={styles.zoomHintText}>双指缩放 · 双击详情 · 按住设备拖动</Text>
-        </View>
       </View>
 
       <View style={[styles.canvasWrap, { height }]}>
@@ -921,15 +906,14 @@ export function TopologyView({ devices, energized, level, onDevicePress, onMoveD
           </Pressable>
         </Animated.View>
 
-        {/* 画布操作按钮：移动画布 / 选择设备直接拖动 */}
-        <View style={styles.modeControls}>
-          <Pressable
-            style={[styles.modeBtn, viewMode === 'pan' && styles.modeBtnActive]}
-            onPress={togglePanMode}
-          >
-            <Text style={styles.modeBtnText}>{viewMode === 'pan' ? '✋ 退出手形' : '✋ 手形工具'}</Text>
-          </Pressable>
-        </View>
+        {/* 手形工具按钮：固定在复位按钮下方，仅显示手型图标；进入后任意位置单指平移画布 */}
+        <Pressable
+          style={[styles.modeBtnFixed, viewMode === 'pan' && styles.modeBtnFixedActive]}
+          onPress={togglePanMode}
+          hitSlop={6}
+        >
+          <Text style={styles.modeBtnFixedText}>✋</Text>
+        </Pressable>
       </View>
     </View>
   );
@@ -959,35 +943,10 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     gap: 10,
   },
-  legendItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-  },
-  legendDot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-  },
-  legendText: {
-    fontSize: 12,
-    color: '#546E7A',
-  },
   legendLevel: {
-    marginLeft: 'auto',
     fontSize: 12,
     fontWeight: '700',
     color: '#263238',
-  },
-  zoomHint: {
-    backgroundColor: '#EDF2F7',
-    borderRadius: 6,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-  },
-  zoomHintText: {
-    fontSize: 10,
-    color: '#627D98',
   },
   zoomControls: {
     position: 'absolute',
@@ -1008,28 +967,23 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '800',
   },
-  modeControls: {
+  modeBtnFixed: {
     position: 'absolute',
-    left: 10,
-    bottom: 10,
-    flexDirection: 'row',
-    gap: 8,
-  },
-  modeBtn: {
+    right: 10,
+    top: 130,
+    width: 40,
     height: 34,
-    paddingHorizontal: 12,
     borderRadius: 8,
     backgroundColor: 'rgba(16, 42, 67, 0.78)',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  modeBtnActive: {
+  modeBtnFixedActive: {
     backgroundColor: '#1565C0',
   },
-  modeBtnText: {
+  modeBtnFixedText: {
     color: '#FFFFFF',
-    fontSize: 13,
-    fontWeight: '700',
+    fontSize: 16,
   },
   pickerOverlay: {
     flex: 1,

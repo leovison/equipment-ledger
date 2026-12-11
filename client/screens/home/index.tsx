@@ -3,7 +3,7 @@
  * - 10kV / 400V 拓扑单线图（母线红/蓝线、负荷红/绿指示灯）
  * - 双击设备弹出设备详情（停电/送电/详情页）
  * - 按下设备直接拖动（Visio 式）；双指缩放；手形工具平移
- * - 管理功能（修改/导入/失电清单/设备列表）在「管理」标签
+ * - 管理功能（新增/修改/导入/导出/失电处置/设备列表）在「管理」标签
  */
 import React, { useCallback, useMemo, useState } from 'react';
 import {
@@ -96,7 +96,7 @@ export default function HomeScreen() {
           `已对 ${device.code} 执行${action}操作，受影响的设备共 ${summary.affectedCodes.length} 项，已生成失电清单。`,
           [
             { text: '关闭', style: 'cancel' },
-            { text: '查看失电清单', onPress: () => router.push('/loss-list', {}) },
+            { text: '查看失电处置', onPress: () => router.push('/loss-list', {}) },
           ],
         );
       } else {
@@ -142,10 +142,9 @@ export default function HomeScreen() {
           { paddingTop: insets.top + 12, paddingBottom: insets.bottom + 24 },
         ]}
       >
-        {/* Header：标题独占一行，字号调小一号 */}
+        {/* Header：标题独占一行（不再显示带电/失电配色提示） */}
         <View style={styles.header}>
           <Text style={styles.title}>电气负载分析与显示系统</Text>
-          <Text style={styles.subtitle}>母线带电红色 · 停电蓝色 ｜ 负荷带电红色指示灯 · 失电绿色指示灯</Text>
         </View>
 
         {/* 电压等级切换 */}
@@ -179,7 +178,7 @@ export default function HomeScreen() {
         </View>
 
         <Text style={styles.tip}>
-          提示：双击拓扑图中的母线/开关/变压器/负荷可查看设备详情（停电/送电/详情页）；按下设备可直接拖动调整位置；双指缩放、手形工具平移画布。修改台账、导入清单、失电清单及设备列表请在底部「管理」标签操作。
+          提示：双击拓扑图中的母线/开关/变压器/负荷可查看设备详情（停电/送电/详情页）；按下设备可直接拖动调整位置；双指缩放、手形工具平移画布。新增设备、修改台账、导入清单、导出及失电处置请在底部「管理」标签操作。
         </Text>
       </ScrollView>
     </Screen>
@@ -193,7 +192,6 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   title: { fontSize: 18, fontWeight: '800', color: '#102A43' },
-  subtitle: { fontSize: 12, color: '#627D98', marginTop: 4, lineHeight: 16 },
   tabs: {
     flexDirection: 'row',
     alignItems: 'center',

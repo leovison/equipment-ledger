@@ -1,7 +1,7 @@
 /**
  * 管理页：设备台账管理
- * - 操作入口：修改台账 / 导入设备清单 / 失电清单
- * - 按柜号排序的设备网格清单（编码、名称、类型、柜号、带电状态）
+ * - 操作入口：新增设备 / 修改台账 / 导入清单 / 导出台账 / 失电处置
+ * - 按柜号排序的全部设备网格清单（编码、名称、类型、柜号、带电状态）
  * - 点击设备弹出详情（停电/送电/详情页）
  */
 import React, { useCallback, useMemo, useState } from 'react';
@@ -24,17 +24,16 @@ import {
 import {
   computeEnergized,
   toggleDevicePower,
-  filterByVoltage,
   sortByCabinet,
-  countStatus,
 } from '../../lib/electrical/topology';
-import { DEVICE_TYPE_NAMES, formatUpstreamRef, type AppData, type ElectricalDevice, type VoltageLevel } from '../../lib/electrical/types';
+import { devicesToCsv, devicesFileName, shareCsv } from '../../lib/electrical/export';
+import { DEVICE_TYPE_NAMES, formatUpstreamRef, type AppData, type ElectricalDevice } from '../../lib/electrical/types';
 
 export default function ManageScreen() {
   const router = useSafeRouter();
   const insets = useSafeAreaInsets();
   const [data, setData] = useState<AppData | null>(null);
-  const [level, setLevel] = useState<VoltageLevel>('10kV');
+  const [exporting, setExporting] = useState(false);
 
   const load = useCallback(async () => {
     const d = await loadAppData();
@@ -47,21 +46,16 @@ export default function ManageScreen() {
     }, [load]),
   );
 
-  /** 设备清单按柜号排序展示 */
+  /** 设备清单按柜号排序展示（全部设备） */
   const sortedDevices = useMemo(() => {
     if (!data) return [];
-    return sortByCabinet(filterByVoltage(data.devices, level));
-  }, [data, level]);
+    return sortByCabinet(data.devices);
+  }, [data]);
 
   const energized = useMemo(() => {
     if (!data) return new Map<string, boolean>();
     return computeEnergized(data.devices);
   }, [data]);
-
-  const status = useMemo(() => {
-    if (!data) return { on: 0, off: 0, total: 0 };
-    return countStatus(data.devices, level);
-  }, [data, level]);
 
   const togglePower = useCallback(
     (device: ElectricalDevice) => {
@@ -76,10 +70,10 @@ export default function ManageScreen() {
       if (summary.affectedCodes.length > 0) {
         Alert.alert(
           `${device.code} 已${action}`,
-          `已对 ${device.code} 执行${action}操作，受影响的设备共 ${summary.affectedCodes.length} 项，已生成失电清单。`,
+          `已对 ${device.code} 执行${action}操作，受影响的设备共 ${summary.affectedCodes.length} 项，已生成失电处置清单。`,
           [
             { text: '关闭', style: 'cancel' },
-            { text: '查看失电清单', onPress: () => router.push('/loss-list', {}) },
+            { text: '查看失电处置', onPress: () => router.push('/loss-list', {}) },
           ],
         );
       } else {
@@ -116,6 +110,22 @@ export default function ManageScreen() {
     [energized, router, togglePower],
   );
 
+  /** 导出设备台账：全部设备按字段导出 CSV 并通过系统分享保存 */
+  const handleExport = useCallback(async () => {
+    if (!data || data.devices.length === 0) {
+      Alert.alert('暂无设备', '当前台账没有设备可导出。');
+      return;
+    }
+    setExporting(true);
+    try {
+      const fileName = devicesFileName();
+      const res = await shareCsv(fileName, devicesToCsv(sortByCabinet(data.devices)));
+      if (!res.ok) Alert.alert('导出失败', res.message);
+    } finally {
+      setExporting(false);
+    }
+  }, [data]);
+
   return (
     <Screen statusBarStyle="dark" safeAreaEdges={['left', 'right', 'bottom']}>
       <ScrollView
@@ -128,47 +138,34 @@ export default function ManageScreen() {
         {/* Header */}
         <View style={styles.header}>
           <Text style={styles.title}>设备管理</Text>
-          <Text style={styles.subtitle}>修改台账 · 导入清单 · 失电清单 · 设备列表</Text>
+          <Text style={styles.subtitle}>新增设备 · 修改台账 · 导入清单 · 导出台账 · 失电处置</Text>
         </View>
 
-        {/* 电压等级切换 */}
-        <View style={styles.tabs}>
-          {(['10kV', '400V'] as VoltageLevel[]).map((lv) => (
-            <Pressable
-              key={lv}
-              style={[styles.tab, level === lv && styles.tabActive]}
-              onPress={() => setLevel(lv)}
-            >
-              <Text style={[styles.tabText, level === lv && styles.tabTextActive]}>{lv}</Text>
-            </Pressable>
-          ))}
-          <View style={styles.statusBadge}>
-            <View style={[styles.dot, { backgroundColor: '#D32F2F' }]} />
-            <Text style={styles.statusText}>带电 {status.on}</Text>
-            <View style={[styles.dot, { backgroundColor: '#1565C0' }]} />
-            <Text style={styles.statusText}>失电 {status.off}</Text>
-          </View>
-        </View>
-
-        {/* 操作按钮：修改 / 导入 / 失电清单 */}
+        {/* 操作按钮：新增 / 修改 / 导入 / 导出 / 失电处置 */}
         <View style={styles.actionRow}>
           <Pressable
-            style={[styles.actionBtn, styles.actionBtnEdit]}
-            onPress={() => router.push('/edit', { level })}
+            style={[styles.actionBtn, styles.actionBtnPrimary]}
+            onPress={() => router.push('/edit', { add: '1' })}
           >
-            <Text style={[styles.actionBtnText, styles.actionBtnTextEdit]}>修改</Text>
+            <Text style={[styles.actionBtnText, styles.actionBtnTextPrimary]}>新增</Text>
+          </Pressable>
+          <Pressable style={styles.actionBtn} onPress={() => router.push('/edit', {})}>
+            <Text style={styles.actionBtnText}>修改</Text>
           </Pressable>
           <Pressable style={styles.actionBtn} onPress={() => router.push('/import-data', {})}>
             <Text style={styles.actionBtnText}>导入</Text>
           </Pressable>
-          <Pressable style={styles.actionBtn} onPress={() => router.push('/loss-list', {})}>
-            <Text style={styles.actionBtnText}>失电清单</Text>
+          <Pressable style={styles.actionBtn} onPress={handleExport} disabled={exporting}>
+            <Text style={styles.actionBtnText}>{exporting ? '导出中…' : '导出'}</Text>
+          </Pressable>
+          <Pressable style={[styles.actionBtn, styles.actionBtnWarn]} onPress={() => router.push('/loss-list', {})}>
+            <Text style={styles.actionBtnText}>失电处置</Text>
           </Pressable>
         </View>
 
-        {/* 设备网格清单（按柜号排序） */}
+        {/* 设备网格清单（按柜号排序，全部设备） */}
         <View style={styles.listHeader}>
-          <Text style={styles.listTitle}>{level} 间隔设备清单（按柜号排序）</Text>
+          <Text style={styles.listTitle}>设备清单（按柜号排序）</Text>
           <Text style={styles.listCount}>共 {sortedDevices.length} 台</Text>
         </View>
         {sortedDevices.length === 0 ? (
@@ -205,7 +202,7 @@ export default function ManageScreen() {
         )}
 
         <Text style={styles.tip}>
-          提示：点击设备可查看详情（停电/送电/详情页）；拓扑图调整与停送电模拟请在「拓扑图」标签操作。
+          提示：点击设备可查看详情（停电/送电/详情页）；导出为 CSV 文件，可通过系统分享面板保存；拓扑图调整与停送电模拟请在「拓扑图」标签操作。
         </Text>
       </ScrollView>
     </Screen>
@@ -220,9 +217,9 @@ const styles = StyleSheet.create({
   },
   title: { fontSize: 18, fontWeight: '800', color: '#102A43' },
   subtitle: { fontSize: 12, color: '#627D98', marginTop: 4, lineHeight: 16 },
-  actionRow: { flexDirection: 'row', gap: 10, marginTop: 16 },
+  actionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 16 },
   actionBtn: {
-    flex: 1,
+    width: '31%',
     alignItems: 'center',
     paddingVertical: 11,
     borderRadius: 12,
@@ -230,39 +227,16 @@ const styles = StyleSheet.create({
     borderColor: '#BCCCDC',
     backgroundColor: '#F0F4F8',
   },
-  actionBtnEdit: {
+  actionBtnPrimary: {
     backgroundColor: '#102A43',
     borderColor: '#102A43',
   },
+  actionBtnWarn: {
+    backgroundColor: '#FDECEA',
+    borderColor: '#F3B8B0',
+  },
   actionBtnText: { fontSize: 14, fontWeight: '700', color: '#334E68' },
-  actionBtnTextEdit: { color: '#FFFFFF' },
-  tabs: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginTop: 16,
-    backgroundColor: '#E4EAF0',
-    borderRadius: 12,
-    padding: 4,
-    gap: 4,
-  },
-  tab: {
-    flex: 1,
-    paddingVertical: 8,
-    borderRadius: 9,
-    alignItems: 'center',
-  },
-  tabActive: { backgroundColor: '#FFFFFF', shadowColor: '#000', shadowOpacity: 0.08, shadowRadius: 4, elevation: 2 },
-  tabText: { fontSize: 14, fontWeight: '600', color: '#627D98' },
-  tabTextActive: { color: '#102A43', fontWeight: '700' },
-  statusBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingRight: 8,
-    paddingLeft: 4,
-    gap: 4,
-  },
-  dot: { width: 8, height: 8, borderRadius: 4, marginLeft: 6 },
-  statusText: { fontSize: 11, color: '#486581' },
+  actionBtnTextPrimary: { color: '#FFFFFF' },
   listHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',

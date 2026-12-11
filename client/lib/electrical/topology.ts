@@ -8,6 +8,7 @@
  */
 import type {
   ElectricalDevice,
+  LossGroup,
   LossRecord,
   LossSummary,
   VoltageLevel,
@@ -97,6 +98,67 @@ export function lossReasonOf(
   };
 }
 
+/** 计算某设备失电影响的下游失电设备（沿下游逐级传播，只收集当前失电设备） */
+export function downstreamLostOf(
+  device: ElectricalDevice,
+  devices: ElectricalDevice[],
+  energized: Map<string, boolean>,
+): ElectricalDevice[] {
+  const result: ElectricalDevice[] = [];
+  const seen = new Set<string>([device.id]);
+  const queue = [...findDownstream(device, devices)];
+  while (queue.length > 0) {
+    const cur = queue.shift() as ElectricalDevice;
+    if (seen.has(cur.id)) continue;
+    seen.add(cur.id);
+    if (energized.get(cur.id) === false) {
+      result.push(cur);
+      queue.push(...findDownstream(cur, devices));
+    }
+  }
+  return result;
+}
+
+/** 判断设备是否为"最上游失电开关"：失电且不存在失电的直接上游（失电链源头） */
+function isLossRoot(
+  device: ElectricalDevice,
+  devices: ElectricalDevice[],
+  energized: Map<string, boolean>,
+): boolean {
+  const codeToId = new Map<string, string>();
+  for (const d of devices) codeToId.set(d.code, d.id);
+  for (const u of device.upstreamCodes) {
+    const upId = codeToId.get(upstreamCodeOf(u));
+    if (upId && energized.get(upId) === false) return false;
+  }
+  return true;
+}
+
+function toRecord(
+  d: ElectricalDevice,
+  index: number,
+  devices: ElectricalDevice[],
+  energized: Map<string, boolean>,
+): LossRecord {
+  const reason = lossReasonOf(d, energized, devices);
+  const lostDownstream = downstreamLostOf(d, devices, energized);
+  const impact =
+    lostDownstream.length > 0
+      ? `影响下游：${lostDownstream.map((x) => x.code).join('、')}`
+      : '仅自身失电';
+  return {
+    index,
+    code: d.code,
+    name: d.name,
+    type: d.type,
+    position: d.position,
+    message: reason.message,
+    impact,
+    disposal: d.disposal ?? '',
+    remark: d.remark ?? '',
+  };
+}
+
 /** 生成失电清单：所有当前不带电的设备 */
 export function buildLossRecords(
   devices: ElectricalDevice[],
@@ -105,18 +167,46 @@ export function buildLossRecords(
   const records: LossRecord[] = [];
   for (const d of devices) {
     if (energized.get(d.id) === false) {
-      const reason = lossReasonOf(d, energized, devices);
-      records.push({
-        index: records.length + 1,
-        code: d.code,
-        name: d.name,
-        type: d.type,
-        position: d.position,
-        message: reason.message,
-      });
+      records.push(toRecord(d, records.length + 1, devices, energized));
     }
   }
   return records;
+}
+
+/**
+ * 失电处置分组：每个最上游失电开关单独形成一组处置清单，
+ * 组内设备按上游→下游逐级列出（含根设备），供页面展示与导出。
+ */
+export function buildLossGroups(
+  devices: ElectricalDevice[],
+  energized: Map<string, boolean>,
+): LossGroup[] {
+  const roots = devices.filter(
+    (d) => energized.get(d.id) === false && isLossRoot(d, devices, energized),
+  );
+  const groups: LossGroup[] = [];
+  const assigned = new Set<string>();
+  for (const root of roots) {
+    if (assigned.has(root.id)) continue;
+    assigned.add(root.id);
+    const members: ElectricalDevice[] = [root];
+    const queue = [...findDownstream(root, devices)];
+    while (queue.length > 0) {
+      const cur = queue.shift() as ElectricalDevice;
+      if (assigned.has(cur.id)) continue;
+      assigned.add(cur.id);
+      if (energized.get(cur.id) === false) {
+        members.push(cur);
+        queue.push(...findDownstream(cur, devices));
+      }
+    }
+    groups.push({
+      rootCode: root.code,
+      rootName: root.name,
+      records: members.map((d, i) => toRecord(d, i + 1, devices, energized)),
+    });
+  }
+  return groups;
 }
 
 /** 按电压等级过滤设备 */

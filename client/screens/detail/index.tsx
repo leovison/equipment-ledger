@@ -144,6 +144,8 @@ export default function DetailScreen() {
           <InfoRow label="柜号" value={device.cabinetNo ?? '—'} />
           <InfoRow label="位置" value={device.position ?? '—'} />
           <InfoRow label="投运状态" value={device.switchedOn ? '投运' : '停运'} />
+          {device.disposal ? <InfoRow label="处置措施" value={device.disposal} /> : null}
+          {device.remark ? <InfoRow label="备注" value={device.remark} /> : null}
         </View>
 
         {/* 上下游关系 */}

@@ -25,9 +25,11 @@ const HEADER_ALIASES: Record<string, string[]> = {
   position: ['位置', '地点', '所在位置', '安装位置', 'position', 'location'],
   upstream: ['上游', '上游编码', '上级', '上级编码', '上游设备', 'upstream', 'parent'],
   switched: ['投运', '状态', '是否投运', '运行状态', 'switched', 'enabled', 'on'],
+  disposal: ['处置', '处置措施', '措施', '失电处置', 'disposal', 'measure'],
+  remark: ['备注', '说明', '备注信息', 'remark', 'note'],
 };
 
-type ColumnKey = 'code' | 'name' | 'type' | 'voltage' | 'cabinet' | 'position' | 'upstream' | 'switched';
+type ColumnKey = 'code' | 'name' | 'type' | 'voltage' | 'cabinet' | 'position' | 'upstream' | 'switched' | 'disposal' | 'remark';
 
 const DEFAULT_COLUMNS: ColumnKey[] = [
   'code',
@@ -38,6 +40,8 @@ const DEFAULT_COLUMNS: ColumnKey[] = [
   'position',
   'upstream',
   'switched',
+  'disposal',
+  'remark',
 ];
 
 function splitLine(line: string): string[] {
@@ -196,6 +200,8 @@ export function parseImportText(text: string): ParseResult {
       position: fieldOf(fields, 'position').trim() || undefined,
       upstreamCodes,
       switchedOn: switchedRaw ? parseBool(switchedRaw) : true,
+      disposal: fieldOf(fields, 'disposal').trim() || undefined,
+      remark: fieldOf(fields, 'remark').trim() || undefined,
       x: 50,
       y: 50,
     });

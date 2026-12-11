@@ -34,6 +34,10 @@ export interface ElectricalDevice {
   cabinetNo?: string;
   /** 位置（如 开关室、配电室） */
   position?: string;
+  /** 失电处置措施（预案，编辑台账时维护；失电处置清单展示） */
+  disposal?: string;
+  /** 备注（编辑台账时维护；失电处置清单展示） */
+  remark?: string;
   /** 上游设备编码列表（连线从上到下；有两个上游时需上游全部停电才失电）。
    * 双出线变压器作上游时格式为 CODE#1 / CODE#2（出线1 / 出线2）。 */
   upstreamCodes: string[];
@@ -59,8 +63,24 @@ export interface LossRecord {
   type: DeviceType;
   /** 位置 */
   position?: string;
-  /** 提示信息 */
+  /** 提示信息（失电原因） */
   message: string;
+  /** 影响（该设备失电影响的下游设备编码，自动推导） */
+  impact: string;
+  /** 处置措施（台账预案字段） */
+  disposal: string;
+  /** 备注（台账字段） */
+  remark: string;
+}
+
+/** 失电处置分组：一个最上游失电开关 + 其下游逐级失电设备清单 */
+export interface LossGroup {
+  /** 组标题（最上游失电开关编码） */
+  rootCode: string;
+  /** 组标题（最上游失电开关名称） */
+  rootName: string;
+  /** 组内失电设备（上游→下游逐级，含根设备） */
+  records: LossRecord[];
 }
 
 /** 失电原因类型 */

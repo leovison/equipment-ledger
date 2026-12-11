@@ -14,18 +14,18 @@ import { parseImportText, type ParseResult } from '../../lib/electrical/parser';
 import { sortByCabinet } from '../../lib/electrical/topology';
 import type { AppData } from '../../lib/electrical/types';
 
-const EXAMPLE_TEXT = `编码,名称,类型,电压等级,柜号,位置,上游编码,是否投运
-108BA,10kV I段母线,busbar,10kV,G01,10kV 开关室,,是
-108EA,10kV II段母线,busbar,10kV,G02,10kV 开关室,,是
-108BB,I段馈线开关,switch,10kV,G03,10kV 开关室,108BA,是
-108EB,II段馈线开关,switch,10kV,G04,10kV 开关室,108EA,是
-108JA,10kV 负荷母线,busbar,10kV,G05,10kV 母线室,108BB;108EB,是
-编码1,1号负荷,load,10kV,C01,配电室 A 区,108JA,是
-编码2,2号负荷,load,10kV,C02,配电室 B 区,108JA,是
-T1,1号变压器,transformer,400V,B01,变压器室,108JA,是
-400V-1,400V I段母线,busbar,400V,B02,低压配电室,T1,是
-400V-Q1,I段馈线开关,switch,400V,B04,低压配电室,400V-1,是
-M1,1号电动机,load,400V,C11,水泵房,400V-Q1,是`;
+const EXAMPLE_TEXT = `编码,名称,类型,电压等级,柜号,位置,上游编码,是否投运,处置措施,备注
+108BA,10kV I段母线,busbar,10kV,G01,10kV 开关室,,是,联系调度确认停电范围,10kV I段电源
+108EA,10kV II段母线,busbar,10kV,G02,10kV 开关室,,是,联系调度确认停电范围,10kV II段电源
+108BB,I段馈线开关,switch,10kV,G03,10kV 开关室,108BA,是,现场核查后送电,馈线开关
+108EB,II段馈线开关,switch,10kV,G04,10kV 开关室,108EA,是,现场核查后送电,馈线开关
+108JA,10kV 负荷母线,busbar,10kV,G05,10kV 母线室,108BB;108EB,是,检查母联备自投,双电源负荷母线
+编码1,1号负荷,load,10kV,C01,配电室 A 区,108JA,是,恢复前通知用户,重要负荷
+编码2,2号负荷,load,10kV,C02,配电室 B 区,108JA,是,恢复前通知用户,一般负荷
+T1,1号变压器,transformer,400V,B01,变压器室,108JA,是,检查变压器本体,主变
+400V-1,400V I段母线,busbar,400V,B02,低压配电室,T1,是,联系调度确认停电范围,400V I段
+400V-Q1,I段馈线开关,switch,400V,B04,低压配电室,400V-1,是,现场核查后送电,低压馈线
+M1,1号电动机,load,400V,C11,水泵房,400V-Q1,是,恢复前通知用户,消防水泵`;
 
 export default function ImportScreen() {
   const router = useSafeRouter();
