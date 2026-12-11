@@ -5,7 +5,7 @@
  * - 编辑设备：允许修改任何信息，保存前弹出确认框
  * - 删除设备：须从下游逐级往上删除，不能直接删除仍有下游的设备
  */
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -36,7 +36,7 @@ import {
 } from '../../lib/electrical/types';
 
 const VOLTAGE_LEVELS: VoltageLevel[] = ['10kV', '400V'];
-const DEVICE_TYPES: DeviceType[] = ['busbar', 'switch', 'doubleSwitch', 'doubleTransformer', 'transformer', 'load'];
+const DEVICE_TYPES: DeviceType[] = ['busbar', 'switch', 'doubleSwitch', 'doubleTransformer', 'transformer', 'load', 'generator', 'battery'];
 
 interface FormState {
   code: string;
@@ -108,7 +108,8 @@ export default function EditScreen() {
     }, [load]),
   );
 
-  // 自动打开弹窗：add=1 新增（管理页「新增」按钮）；deviceId 编辑指定设备（详情页「修改」按钮）
+  // 自动打开弹窗：add=1 新增（管理页「新增」按钮）；deviceId 编辑指定设备（详情页「修改」按钮，直接进入编辑界面）
+  const autoOpenedRef = useRef(false);
   useEffect(() => {
     if (params.add === '1') {
       const t = setTimeout(() => {
@@ -119,18 +120,17 @@ export default function EditScreen() {
       return () => clearTimeout(t);
     }
     if (params.deviceId) {
-      const t = setTimeout(() => {
-        const target = data?.devices.find((d) => d.id === params.deviceId);
-        if (target) {
-          setEditingId(target.id);
-          setForm(formFromDevice(target));
-          setModalVisible(true);
-        }
-      }, 350);
-      return () => clearTimeout(t);
+      // 等 data 加载完成后直接打开该设备的编辑弹窗（不再停留在修改清单）
+      if (autoOpenedRef.current) return;
+      const target = data?.devices.find((d) => d.id === params.deviceId);
+      if (!target) return; // data 未就绪，等 data 变化后再次检查
+      autoOpenedRef.current = true;
+      setEditingId(target.id);
+      setForm(formFromDevice(target));
+      setModalVisible(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [params.add, params.deviceId]);
+  }, [params.add, params.deviceId, data]);
 
   const levelDevices = useMemo(() => {
     if (!data) return [];
@@ -668,6 +668,10 @@ function defaultY(type: DeviceType): number {
   switch (type) {
     case 'transformer':
       return 4;
+    case 'generator':
+      return 6;
+    case 'battery':
+      return 12;
     case 'busbar':
       return 20;
     case 'switch':

@@ -6,7 +6,7 @@
 export type VoltageLevel = '10kV' | '400V';
 
 /** 设备类型 */
-export type DeviceType = 'busbar' | 'switch' | 'doubleSwitch' | 'doubleTransformer' | 'transformer' | 'load';
+export type DeviceType = 'busbar' | 'switch' | 'doubleSwitch' | 'doubleTransformer' | 'transformer' | 'load' | 'generator' | 'battery';
 
 /** 设备类型中文名 */
 export const DEVICE_TYPE_NAMES: Record<DeviceType, string> = {
@@ -16,6 +16,8 @@ export const DEVICE_TYPE_NAMES: Record<DeviceType, string> = {
   doubleTransformer: '双出线变压器',
   transformer: '变压器',
   load: '负荷',
+  generator: '发电机',
+  battery: '蓄电池',
 };
 
 /** 电气设备节点 */

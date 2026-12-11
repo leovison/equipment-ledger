@@ -49,6 +49,8 @@ function hitSizeFor(d: ElectricalDevice, width: number): { w: number; h: number 
   if (d.type === 'doubleSwitch') return { w: 44, h: 40 };
   if (d.type === 'doubleTransformer') return { w: 44, h: 56 };
   if (d.type === 'transformer') return { w: 36, h: 48 };
+  if (d.type === 'generator') return { w: 42, h: 42 };
+  if (d.type === 'battery') return { w: 46, h: 34 };
   return { w: 36, h: 36 }; // load
 }
 
@@ -767,6 +769,12 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
     if (d.type === 'transformer') {
       return <Rect x={x - 18} y={y - 24} width={36} height={48} rx={8} fill={dragFill} {...dragProps} {...pen} />;
     }
+    if (d.type === 'generator') {
+      return <Rect x={x - 21} y={y - 21} width={42} height={42} rx={12} fill={dragFill} {...dragProps} {...pen} />;
+    }
+    if (d.type === 'battery') {
+      return <Rect x={x - 23} y={y - 17} width={46} height={34} rx={8} fill={dragFill} {...dragProps} {...pen} />;
+    }
     // load
     return <Rect x={x - 18} y={y - 18} width={36} height={36} rx={10} fill={dragFill} {...dragProps} {...pen} />;
   };
@@ -905,6 +913,45 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
                           <Line x1={x} y1={y - 16} x2={x} y2={y + 16} stroke={color} strokeWidth={2} />
                           <Circle cx={x} cy={y - 9} r={8} fill="none" stroke={color} strokeWidth={2.5} />
                           <Circle cx={x} cy={y + 9} r={8} fill="none" stroke={color} strokeWidth={2.5} />
+                        {hitArea(d, x, y)}
+                        </G>
+                        {renderLabel(d, x, y)}
+                      </G>
+                    );
+                  case 'generator':
+                    // 发电机：外圆 + 内部"G"字母（电气标准发电符号），启动=带电色，停止=失电色
+                    return (
+                      <G key={d.id}>
+                        <G>
+                          <Circle cx={x} cy={y} r={13} fill={on ? COLOR_LOAD_ON : COLOR_LOAD_OFF} stroke={color} strokeWidth={2.5} />
+                          <SvgText x={x} y={y + 4.5} fontSize={14} fontWeight="bold" fill="#FFFFFF" textAnchor="middle">
+                            G
+                          </SvgText>
+                          {/* 上下接线端 */}
+                          <Line x1={x} y1={y - 13} x2={x} y2={y - 17} stroke={color} strokeWidth={2.5} />
+                          <Line x1={x} y1={y + 13} x2={x} y2={y + 17} stroke={color} strokeWidth={2.5} />
+                        {hitArea(d, x, y)}
+                        </G>
+                        {renderLabel(d, x, y)}
+                      </G>
+                    );
+                  case 'battery':
+                    // 蓄电池：电池体（长矩形）+ 顶部正极凸起 + 中间分隔竖线 + 正负极标记
+                    return (
+                      <G key={d.id}>
+                        <G>
+                          <Rect x={x - 13} y={y - 11} width={26} height={22} rx={3} fill={on ? COLOR_LOAD_ON : COLOR_LOAD_OFF} stroke={color} strokeWidth={2.2} />
+                          {/* 正极凸起（顶部） */}
+                          <Rect x={x - 2.5} y={y - 15} width={5} height={5} fill={color} />
+                          {/* 中间分隔竖线 */}
+                          <Line x1={x} y1={y - 9} x2={x} y2={y + 9} stroke="#FFFFFF" strokeWidth={2} />
+                          {/* 正负极标记 */}
+                          <Line x1={x - 7.5} y1={y - 3} x2={x - 2.5} y2={y - 3} stroke="#FFFFFF" strokeWidth={2.2} strokeLinecap="round" />
+                          <Line x1={x + 2.5} y1={y + 3} x2={x + 7.5} y2={y + 3} stroke="#FFFFFF" strokeWidth={2.2} strokeLinecap="round" />
+                          <Line x1={x + 2.5} y1={y} x2={x + 2.5} y2={y + 6} stroke="#FFFFFF" strokeWidth={2.2} strokeLinecap="round" />
+                          {/* 上下接线端 */}
+                          <Line x1={x} y1={y - 15} x2={x} y2={y - 17} stroke={color} strokeWidth={2.5} />
+                          <Line x1={x} y1={y + 11} x2={x} y2={y + 17} stroke={color} strokeWidth={2.5} />
                         {hitArea(d, x, y)}
                         </G>
                         {renderLabel(d, x, y)}

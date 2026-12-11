@@ -65,7 +65,7 @@ export default function DetailScreen() {
   const togglePower = useCallback(() => {
     if (!data || !device) return;
     const wasOn = energized.get(device.id) === true;
-    const action = wasOn ? '停电' : '送电';
+    const action = device.type === 'generator' ? (wasOn ? '停机' : '启动') : wasOn ? '停电' : '送电';
     const { nextDevices, summary } = toggleDevicePower(device.id, data.devices);
     const nextData: AppData = { devices: nextDevices, updatedAt: new Date().toISOString() };
     setData(nextData);
@@ -195,10 +195,14 @@ export default function DetailScreen() {
           style={[styles.actionBtn, { backgroundColor: isOn ? '#D32F2F' : '#1565C0' }]}
           onPress={togglePower}
         >
-          <Text style={styles.actionBtnText}>{isOn ? '执行停电' : '执行送电'}</Text>
+          <Text style={styles.actionBtnText}>
+            {device.type === 'generator' ? (isOn ? '停止发电机' : '启动发电机') : isOn ? '执行停电' : '执行送电'}
+          </Text>
         </Pressable>
         <Text style={styles.tip}>
-          停电后，本设备及其下游设备将自动失电并计入失电清单；送电后按上游关系自动恢复。
+          {device.type === 'generator'
+            ? '发电机启动后为下游负荷供电（带电）；停机后其下游按上游关系自动失电。'
+            : '停电后，本设备及其下游设备将自动失电并计入失电清单；送电后按上游关系自动恢复。'}
         </Text>
       </ScrollView>
     </Screen>

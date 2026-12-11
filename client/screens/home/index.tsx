@@ -13,10 +13,10 @@ import {
   StyleSheet,
   Alert,
   Pressable,
-  ScrollView,
   Modal,
   TextInput,
 } from 'react-native';
+import { ScrollView } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect } from 'expo-router';
 import { Screen } from '../../components/Screen';
