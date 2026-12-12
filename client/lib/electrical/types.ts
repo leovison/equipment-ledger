@@ -3,7 +3,7 @@
  */
 
 /** 电压等级 */
-export type VoltageLevel = '10kV' | '400V';
+export type VoltageLevel = '10kV' | '400V' | '220kV' | '220V' | '48V';
 
 /** 设备类型 */
 export type DeviceType = 'busbar' | 'switch' | 'doubleSwitch' | 'doubleTransformer' | 'transformer' | 'load' | 'generator' | 'battery';
@@ -51,6 +51,8 @@ export interface ElectricalDevice {
   y: number;
   /** 手动布局标记：用户长按拖动设备后置 true，autoLayout 保留其坐标不再重排 */
   layoutManual?: boolean;
+  /** 开关/双切开关方向：v 垂直（上下接线，默认）、h 水平（左右接线） */
+  orientation?: 'h' | 'v';
 }
 
 /** 失电清单条目 */

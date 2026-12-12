@@ -45,8 +45,8 @@ function hitSizeFor(d: ElectricalDevice, width: number): { w: number; h: number 
     const w = Math.min(46, width * 0.42) + 16;
     return { w, h: 26 };
   }
-  if (d.type === 'switch') return { w: 44, h: 32 };
-  if (d.type === 'doubleSwitch') return { w: 44, h: 40 };
+  if (d.type === 'switch') return d.orientation === 'h' ? { w: 32, h: 44 } : { w: 44, h: 32 };
+  if (d.type === 'doubleSwitch') return d.orientation === 'h' ? { w: 40, h: 44 } : { w: 44, h: 40 };
   if (d.type === 'doubleTransformer') return { w: 44, h: 56 };
   if (d.type === 'transformer') return { w: 36, h: 48 };
   if (d.type === 'generator') return { w: 42, h: 42 };
@@ -271,9 +271,16 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
       let x1: number;
       let y1: number;
       if (from.type === 'doubleSwitch') {
-        const tapX = cnt > 1 ? -9 + (idx / (cnt - 1)) * 18 : 0;
-        x1 = px(posOf(from).x) + tapX;
-        y1 = py(posOf(from).y) - 16;
+        if (from.orientation === 'h') {
+          // 水平双切开关：触点1/2 在左侧，出线在左端垂直分布
+          const tapY = cnt > 1 ? -9 + (idx / (cnt - 1)) * 18 : 0;
+          x1 = px(posOf(from).x) - 16;
+          y1 = py(posOf(from).y) + tapY;
+        } else {
+          const tapX = cnt > 1 ? -9 + (idx / (cnt - 1)) * 18 : 0;
+          x1 = px(posOf(from).x) + tapX;
+          y1 = py(posOf(from).y) - 16;
+        }
       } else if (from.type === 'doubleTransformer') {
         // 双出线变压器出线端口：出线1（左 x-6.5）/出线2（右 x+6.5），引线底部 y+22
         const portX = port === '2' ? 6.5 : -6.5;
@@ -282,15 +289,35 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
         y1 = py(posOf(from).y) + 22;
       } else {
         const startOffset = cnt > 1 ? (idx - (cnt - 1) / 2) * 8 : 0;
-        x1 = px(posOf(from).x) + startOffset;
-        y1 = py(posOf(from).y) + (from.type === 'switch' ? 14 : 8);
+        if (from.type === 'switch' && from.orientation === 'h') {
+          // 水平开关：下游端在右侧，出线从右端水平引出（多路垂直分布）
+          x1 = px(posOf(from).x) + 14;
+          y1 = py(posOf(from).y) + startOffset;
+        } else {
+          x1 = px(posOf(from).x) + startOffset;
+          y1 = py(posOf(from).y) + (from.type === 'switch' ? 14 : 8);
+        }
       }
       const toOffset = toCnt > 1 ? (toIdx - (toCnt - 1) / 2) * 8 : 0;
-      const x2 = px(posOf(to).x) + toOffset;
-      const y2 =
-        to.type === 'doubleSwitch'
-          ? py(posOf(to).y) + 16
-          : py(posOf(to).y) - (to.type === 'switch' || to.type === 'doubleTransformer' ? 24 : 10);
+      let x2: number;
+      let y2: number;
+      if (to.type === 'doubleSwitch') {
+        if (to.orientation === 'h') {
+          // 水平双切开关：公共端在右侧，下游接入右端
+          x2 = px(posOf(to).x) + 16;
+          y2 = py(posOf(to).y) + toOffset;
+        } else {
+          x2 = px(posOf(to).x) + toOffset;
+          y2 = py(posOf(to).y) + 16;
+        }
+      } else if (to.type === 'switch' && to.orientation === 'h') {
+        // 水平开关：上游端在左侧，下游接入左端
+        x2 = px(posOf(to).x) - 24;
+        y2 = py(posOf(to).y) + toOffset;
+      } else {
+        x2 = px(posOf(to).x) + toOffset;
+        y2 = py(posOf(to).y) - (to.type === 'switch' || to.type === 'doubleTransformer' ? 24 : 10);
+      }
       const sameX = Math.abs(x1 - x2) < 4;
       let pts: { x: number; y: number }[];
       if (sameX) {
@@ -808,9 +835,15 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
       return <Rect x={x - w / 2} y={y - 13} width={w} height={26} rx={4} fill={dragFill} {...dragProps} {...pen} />;
     }
     if (d.type === 'switch') {
+      if (d.orientation === 'h') {
+        return <Rect x={x - 16} y={y - 22} width={32} height={44} rx={6} fill={dragFill} {...dragProps} {...pen} />;
+      }
       return <Rect x={x - 22} y={y - 16} width={44} height={32} rx={6} fill={dragFill} {...dragProps} {...pen} />;
     }
     if (d.type === 'doubleSwitch') {
+      if (d.orientation === 'h') {
+        return <Rect x={x - 20} y={y - 22} width={40} height={44} rx={8} fill={dragFill} {...dragProps} {...pen} />;
+      }
       return <Rect x={x - 22} y={y - 20} width={44} height={40} rx={8} fill={dragFill} {...dragProps} {...pen} />;
     }
     if (d.type === 'doubleTransformer') {
@@ -880,9 +913,10 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
                   case 'switch':
                     // 国标刀闸开关符号（图1 形式）：上下游分别接开关两端——
                     // 上端垂直导线+叉形静触点，下端垂直导线，中间斜向动臂（合=竖直，分=倾斜）
+                    // 水平方向（orientation=h）：整体绕中心顺时针旋转 90°，上游接左、下游接右
                     return (
                       <G key={d.id}>
-                        <G>
+                        <G transform={d.orientation === 'h' ? `rotate(90 ${x} ${y})` : undefined}>
                           {/* 上端导线（上游接线端） */}
                           <Line x1={x} y1={y - 14} x2={x} y2={y - 9} stroke={color} strokeWidth={2.5} />
                           {/* 叉形静触点 */}
@@ -933,9 +967,10 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
                     // 双切开关（单刀双掷，图2 形式）：上方从左到右为触点1、触点2，下方为触点3（公共端）。
                     // 上游接触点3，下游分别接触点1/触点2；图形：上方两条垂直引线+横杠静触点+顶部圆点，
                     // 底部公共端基座+触点3 垂直引线，中间 V 形动臂从公共端分叉指向两个静触点。
+                    // 水平方向（orientation=h）：整体绕中心顺时针旋转 90°，触点1/2 在左、公共端在右
                     return (
                       <G key={d.id}>
-                        <G>
+                        <G transform={d.orientation === 'h' ? `rotate(90 ${x} ${y})` : undefined}>
                           {/* 触点1（左上）：垂直引线 + 静触点横杠 + 顶部接线圆点 */}
                           <Line x1={x - 9} y1={y - 16} x2={x - 9} y2={y - 7} stroke={color} strokeWidth={2.5} />
                           <Line x1={x - 13} y1={y - 7} x2={x - 5} y2={y - 7} stroke={color} strokeWidth={2.5} />

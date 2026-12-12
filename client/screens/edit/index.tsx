@@ -35,7 +35,7 @@ import {
   type VoltageLevel,
 } from '../../lib/electrical/types';
 
-const VOLTAGE_LEVELS: VoltageLevel[] = ['10kV', '400V'];
+const VOLTAGE_LEVELS: VoltageLevel[] = ['10kV', '400V', '220kV', '220V', '48V'];
 const DEVICE_TYPES: DeviceType[] = ['busbar', 'switch', 'doubleSwitch', 'doubleTransformer', 'transformer', 'load', 'generator', 'battery'];
 
 interface FormState {
@@ -51,6 +51,8 @@ interface FormState {
   disposal: string;
   /** 备注 */
   remark: string;
+  /** 开关方向：v 垂直 / h 水平（仅 switch/doubleSwitch 有效） */
+  orientation: 'h' | 'v';
 }
 
 function emptyForm(level: VoltageLevel): FormState {
@@ -64,6 +66,7 @@ function emptyForm(level: VoltageLevel): FormState {
     position: '',
     disposal: '',
     remark: '',
+    orientation: 'v',
   };
 }
 
@@ -78,6 +81,7 @@ function formFromDevice(d: ElectricalDevice): FormState {
     position: d.position ?? '',
     disposal: d.disposal ?? '',
     remark: d.remark ?? '',
+    orientation: d.orientation ?? 'v',
   };
 }
 
@@ -86,7 +90,7 @@ export default function EditScreen() {
   const insets = useSafeAreaInsets();
   const params = useSafeSearchParams<{ level?: VoltageLevel; add?: string; deviceId?: string }>();
   const initialLevel: VoltageLevel =
-    params.level === '400V' ? '400V' : '10kV';
+    params.level && (VOLTAGE_LEVELS as VoltageLevel[]).includes(params.level) ? params.level : '10kV';
 
   const [data, setData] = useState<AppData | null>(null);
   const [level, setLevel] = useState<VoltageLevel>(initialLevel);
@@ -216,6 +220,7 @@ export default function EditScreen() {
           position: form.position.trim() || undefined,
           disposal: form.disposal.trim() || undefined,
           remark: form.remark.trim() || undefined,
+          orientation: form.type === 'switch' || form.type === 'doubleSwitch' ? form.orientation : undefined,
         } as ElectricalDevice;
       });
       // 若编码被修改，更新所有下游设备的 upstreamCodes 引用
@@ -232,7 +237,8 @@ export default function EditScreen() {
         });
       }
     } else {
-      // 就近上游设备布置：找到第一个有效上游设备，布置在其下方（画布支持任意拓展）；无上游时用默认位置
+      // 新设备布置在图形下方：y 取现有设备最大 y 之下（不遮挡已有图形），x 沿用上游设备 x（无上游用默认）
+      const maxY = data.devices.reduce((m, d) => Math.max(m, d.y), 0);
       const upDev = data.devices.find((d) => ups.some((u) => upstreamCodeOf(u) === d.code));
       const newDevice: ElectricalDevice = {
         id: `dev_${code}_${Date.now()}`,
@@ -247,7 +253,8 @@ export default function EditScreen() {
         remark: form.remark.trim() || undefined,
         switchedOn: true,
         x: upDev ? upDev.x : defaultX(form.type, data.devices.filter((d) => d.voltageLevel === form.voltageLevel && d.type === form.type).length),
-        y: upDev ? upDev.y + 18 : defaultY(form.type),
+        y: maxY + 18,
+        orientation: form.type === 'switch' || form.type === 'doubleSwitch' ? form.orientation : undefined,
       };
       nextDevices = [...data.devices, newDevice];
     }
@@ -496,6 +503,30 @@ export default function EditScreen() {
                 </Pressable>
               ))}
             </View>
+
+            {(form.type === 'switch' || form.type === 'doubleSwitch') && (
+              <>
+                <Text style={styles.label}>开关方向</Text>
+                <View style={styles.typeRow}>
+                  {(
+                    [
+                      { key: 'v', name: '垂直' },
+                      { key: 'h', name: '水平' },
+                    ] as const
+                  ).map((o) => (
+                    <Pressable
+                      key={o.key}
+                      style={[styles.typeChip, form.orientation === o.key && styles.typeChipActive]}
+                      onPress={() => setFormField('orientation', o.key)}
+                    >
+                      <Text style={[styles.typeChipText, form.orientation === o.key && styles.typeChipTextActive]}>
+                        {o.name}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </>
+            )}
 
             <Text style={styles.label}>上游供电设备{allCodes.length > 0 ? `（共 ${allCodes.length} 台可选）` : ''}</Text>
             <Text style={styles.labelHint}>点击「选择」可从现有设备中搜索选取；也可直接输入编码；留空表示电源</Text>

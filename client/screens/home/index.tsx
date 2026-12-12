@@ -170,7 +170,7 @@ export default function HomeScreen() {
     <Screen statusBarStyle="dark" safeAreaEdges={['left', 'right', 'bottom']}>
       {/* 10kV/400V 标签：置顶固定，不随拓扑图滚动 */}
       <View style={[styles.tabs, { paddingTop: insets.top + 12 }]}>
-        {(['10kV', '400V'] as VoltageLevel[]).map((lv) => (
+        {(['10kV', '400V', '220kV', '220V', '48V'] as VoltageLevel[]).map((lv) => (
           <Pressable
             key={lv}
             style={[styles.tab, level === lv && styles.tabActive]}

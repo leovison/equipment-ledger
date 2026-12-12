@@ -108,9 +108,12 @@ export function parseType(raw: string): DeviceType | null {
 }
 
 export function parseVoltage(raw: string): VoltageLevel | null {
-  const v = raw.trim().toLowerCase().replace(/[kv\s]/g, '');
-  if (/^10$|^10\.5$/.test(v)) return '10kV';
-  if (/^400$|^380$|^0\.4$|^0\.38$/.test(v)) return '400V';
+  const v = raw.trim().toLowerCase().replace(/\s+/g, '');
+  if (/^220kv$|^220$|^220千伏/.test(v)) return '220kV';
+  if (/^220v$|^220伏/.test(v)) return '220V';
+  if (/^48v$|^48$|^48伏/.test(v)) return '48V';
+  if (/^10kv$|^10$|^10\.5$|^10千伏/.test(v)) return '10kV';
+  if (/^400v$|^380v$|^0\.4kv$|^0\.38kv$|^400$|^380$|^0\.4$|^0\.38$/.test(v)) return '400V';
   return null;
 }
 
@@ -298,7 +301,7 @@ export function autoLayout(devices: ElectricalDevice[]): ElectricalDevice[] {
   const manual = devices.filter((d) => d.layoutManual);
   const auto = devices.filter((d) => !d.layoutManual);
   for (const d of manual) result.push(d);
-  const levels: VoltageLevel[] = ['10kV', '400V'];
+  const levels: VoltageLevel[] = ['10kV', '400V', '220kV', '220V', '48V'];
   for (const level of levels) {
     const levelDevices = auto.filter((d) => d.voltageLevel === level);
     if (levelDevices.length === 0) continue;
