@@ -68,6 +68,16 @@ interface Props {
   onMoveDevice?: (device: ElectricalDevice, x: number, y: number) => void;
   /** 手形模式切换回调（true=进入平移模式），供外部悬浮按钮高亮 */
   onPanModeChange?: (pan: boolean) => void;
+  /** 水平滚动状态回调（平移/缩放/画布变化时上报），供外部水平滚动条显示与拖动 */
+  onScrollStateChange?: (s: ScrollState) => void;
+}
+
+/** 水平滚动状态：tx=当前水平平移量（<=0）；minTx=最小平移量（<=0）；viewW=可视宽度；contentW=内容宽度 */
+export interface ScrollState {
+  tx: number;
+  minTx: number;
+  viewW: number;
+  contentW: number;
 }
 
 /** 通过 ref 暴露给外部悬浮按钮的控制方法 */
@@ -78,6 +88,8 @@ export interface TopologyViewHandle {
   togglePanMode: () => void;
   /** 定位到指定设备（居中放大）并高亮底色突出显示 */
   focusDevice: (deviceId: string) => void;
+  /** 水平滚动到指定平移量（clamp 到可视范围；供外部水平滚动条拖动） */
+  scrollTo: (tx: number) => void;
 }
 
 const CANVAS_HEIGHT = 560;
@@ -103,39 +115,55 @@ function textWidth(text: string, fontSize: number): number {
 }
 
 export const TopologyView = forwardRef<TopologyViewHandle, Props>(function TopologyView(
-  { devices, energized, level, onDevicePress, onMoveDevice, onPanModeChange, viewportHeight },
+  { devices, energized, level, onDevicePress, onMoveDevice, onPanModeChange, onScrollStateChange, viewportHeight },
   ref,
 ) {
   const { width: windowWidth } = useWindowDimensions();
   const [containerWidth, setContainerWidth] = useState(0);
   const [containerHeight, setContainerHeight] = useState(0);
+  /** 设备拖动中的实时覆盖坐标（拖动中画布范围需实时扩展，避免设备拖出画布被裁剪） */
+  const [dragOverrides, setDragOverrides] = useState<Record<string, { x: number; y: number }>>({});
+  const dragOverridesRef = useRef<Record<string, { x: number; y: number }>>({});
 
   const onLayout = useCallback((e: { nativeEvent: { layout: { width: number; height: number } } }) => {
     setContainerWidth(e.nativeEvent.layout.width);
     setContainerHeight(e.nativeEvent.layout.height);
   }, []);
 
-  // 任意拓展（Visio 式）：设备 x/y 允许超出 0-100，画布按设备实际范围扩展
+  // 任意拓展（Visio 式）：设备 x/y 允许超出 0-100，画布按设备实际范围扩展；
+  // 拖动中的设备用实时覆盖坐标参与范围计算（拖出原范围时画布实时扩展，不被右侧裁剪）
   const minX = useMemo(() => {
     let m = 0;
-    for (const d of devices) if (d.x < m) m = d.x;
+    for (const d of devices) {
+      const v = dragOverrides[d.id]?.x ?? d.x;
+      if (v < m) m = v;
+    }
     return m;
-  }, [devices]);
+  }, [devices, dragOverrides]);
   const maxX = useMemo(() => {
     let m = 100;
-    for (const d of devices) if (d.x > m) m = d.x;
+    for (const d of devices) {
+      const v = dragOverrides[d.id]?.x ?? d.x;
+      if (v > m) m = v;
+    }
     return m;
-  }, [devices]);
+  }, [devices, dragOverrides]);
   const minY = useMemo(() => {
     let m = 0;
-    for (const d of devices) if (d.y < m) m = d.y;
+    for (const d of devices) {
+      const v = dragOverrides[d.id]?.y ?? d.y;
+      if (v < m) m = v;
+    }
     return m;
-  }, [devices]);
+  }, [devices, dragOverrides]);
   const maxY = useMemo(() => {
     let m = 100;
-    for (const d of devices) if (d.y > m) m = d.y;
+    for (const d of devices) {
+      const v = dragOverrides[d.id]?.y ?? d.y;
+      if (v > m) m = v;
+    }
     return m;
-  }, [devices]);
+  }, [devices, dragOverrides]);
 
   const width = useMemo(() => {
     // 画布自动扩展：按设备 x 实际范围（可超出 0-100）+ 同行最多设备数计算最小宽度
@@ -274,9 +302,6 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
   const dragActiveSV = useSharedValue(false);
   /** 双击检测：记录上一次点击 { id, time }，350ms 内同设备再次点击判定为双击弹详情 */
   const lastTapRef = useRef<{ id: string; time: number } | null>(null);
-  const [dragOverrides, setDragOverrides] = useState<Record<string, { x: number; y: number }>>({});
-  const dragOverridesRef = useRef<Record<string, { x: number; y: number }>>({});
-
   const updateDrag = useCallback((id: string, x: number, y: number) => {
     const next = { ...dragOverridesRef.current, [id]: { x, y } };
     dragOverridesRef.current = next;
@@ -792,6 +817,40 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
     });
   }, [onPanModeChange]);
 
+  /** 上报水平滚动状态（供外部水平滚动条显示滑块位置与可滚范围） */
+  const reportScroll = useCallback(() => {
+    if (!onScrollStateChange) return;
+    const contentW = width * scale.value;
+    const minTx = Math.min(0, containerWidth - contentW);
+    onScrollStateChange({ tx: tx.value, minTx, viewW: containerWidth, contentW });
+  }, [onScrollStateChange, width, containerWidth, scale, tx]);
+
+  /** tx/scale 变化（平移/缩放/滚动）时实时上报 */
+  useAnimatedReaction(
+    () => ({ tx: tx.value, scale: scale.value }),
+    () => {
+      runOnJS(reportScroll)();
+    },
+    [tx, scale, reportScroll],
+  );
+
+  /** 画布宽度/可视宽度变化（设备拖动扩展画布、容器尺寸变化）时补充上报 */
+  useEffect(() => {
+    reportScroll();
+  }, [reportScroll, width, containerWidth]);
+
+  /** 水平滚动：把画布水平平移到目标位置（clamp 到可视范围），供外部水平滚动条拖动 */
+  const scrollTo = useCallback(
+    (targetTx: number) => {
+      fitEnabled.current = false;
+      const contentW = width * scale.value;
+      const minTx = Math.min(0, containerWidth - contentW);
+      tx.value = Math.min(0, Math.max(minTx, targetTx));
+      savedTx.value = tx.value;
+    },
+    [width, scale, containerWidth, tx, savedTx],
+  );
+
   /** 搜索定位：居中放大到目标设备并高亮底色，3 秒后自动取消高亮 */
   const focusDevice = useCallback(
     (deviceId: string) => {
@@ -815,12 +874,13 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
     [devices, width, height, px, py, scale, tx, ty, savedScale, savedTx, savedTy],
   );
 
-  useImperativeHandle(ref, () => ({ zoomIn, zoomOut, zoomReset, togglePanMode, focusDevice }), [
+  useImperativeHandle(ref, () => ({ zoomIn, zoomOut, zoomReset, togglePanMode, focusDevice, scrollTo }), [
     zoomIn,
     zoomOut,
     zoomReset,
     togglePanMode,
     focusDevice,
+    scrollTo,
   ]);
 
   if (devices.length === 0) {

@@ -16,12 +16,12 @@ import {
   Modal,
   TextInput,
 } from 'react-native';
-import { ScrollView } from 'react-native-gesture-handler';
+import { ScrollView, Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useWindowDimensions } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { Screen } from '../../components/Screen';
-import { TopologyView, type TopologyViewHandle } from '../../components/TopologyView';
+import { TopologyView, type TopologyViewHandle, type ScrollState } from '../../components/TopologyView';
 import { useSafeRouter } from '../../hooks/useSafeRouter';
 import {
   loadAppData,
@@ -98,6 +98,43 @@ export default function HomeScreen() {
       void saveAppData(nextData);
     },
     [data],
+  );
+
+  // ---------- 水平滚动条 ----------
+  const [scrollState, setScrollState] = useState<ScrollState>({ tx: 0, minTx: 0, viewW: 0, contentW: 0 });
+  const scrollStateRef = useRef(scrollState);
+  scrollStateRef.current = scrollState;
+  const scrollStartThumbX = useRef(0);
+  const handleScrollState = useCallback((s: ScrollState) => setScrollState(s), []);
+
+  // 轨道/滑块几何：滑块宽度=可视宽度占比；滑块位置=当前平移量映射
+  const trackW = Math.max(1, scrollState.viewW - 8);
+  const hasScroll = scrollState.contentW > scrollState.viewW + 1 && trackW > 1;
+  const thumbW = hasScroll ? Math.max(36, (trackW * scrollState.viewW) / scrollState.contentW) : trackW;
+  const usable = Math.max(1, trackW - thumbW);
+  const thumbX = hasScroll
+    ? Math.min(usable, Math.max(0, (-scrollState.tx / Math.max(1, scrollState.contentW - scrollState.viewW)) * usable))
+    : 0;
+
+  /** 拖动滑块 → 换算目标平移量 → 调用 TopologyView.scrollTo（实时反馈闭环） */
+  const hScrollPan = useMemo(
+    () =>
+      Gesture.Pan()
+        .maxPointers(1)
+        .onBegin(() => {
+          const s = scrollStateRef.current;
+          if (s.contentW <= s.viewW + 1) return;
+          scrollStartThumbX.current = (-s.tx / Math.max(1, s.contentW - s.viewW)) * Math.max(1, trackW - thumbW);
+        })
+        .onUpdate((e) => {
+          const s = scrollStateRef.current;
+          if (s.contentW <= s.viewW + 1) return;
+          const usableNow = Math.max(1, trackW - thumbW);
+          const nx = Math.min(usableNow, Math.max(0, scrollStartThumbX.current + e.translationX));
+          const targetTx = s.minTx * (nx / usableNow);
+          topoRef.current?.scrollTo(targetTx);
+        }),
+    [trackW, thumbW],
   );
 
   const togglePower = useCallback(
@@ -204,10 +241,22 @@ export default function HomeScreen() {
             level={level}
             onDevicePress={handleDevicePress}
             onPanModeChange={setPanMode}
+            onScrollStateChange={handleScrollState}
             viewportHeight={viewH}
           />
         </View>
       </ScrollView>
+
+      {/* 水平滚动条：电气图水平位置指示与滚动控制，固定在页面底部 */}
+      <View pointerEvents="box-none" style={[styles.hScrollWrap, { bottom: insets.bottom + 10 }]}>
+        <View style={styles.hScrollTrack}>
+          {hasScroll ? (
+            <GestureDetector gesture={hScrollPan}>
+              <View style={[styles.hScrollThumb, { width: thumbW, transform: [{ translateX: thumbX }] }]} />
+            </GestureDetector>
+          ) : null}
+        </View>
+      </View>
 
       {/* 悬浮控制按钮：搜索 / 缩放 / 复位 / 手形，不随拓扑图滚动 */}
       <View style={[styles.floatControls, { top: insets.top + 62 }]}>
@@ -341,6 +390,25 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 14,
     fontWeight: '800',
+  },
+  hScrollWrap: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    height: 24,
+    justifyContent: 'center',
+    zIndex: 30,
+  },
+  hScrollTrack: {
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: 'rgba(38, 50, 56, 0.14)',
+    overflow: 'hidden',
+  },
+  hScrollThumb: {
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: 'rgba(38, 50, 56, 0.5)',
   },
   searchRoot: {
     flex: 1,
