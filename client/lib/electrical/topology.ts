@@ -279,9 +279,36 @@ export function toggleDevicePower(
   energized: Map<string, boolean>;
   summary: LossSummary;
 } {
-  const nextDevices = devices.map((d) =>
+  const target = devices.find((d) => d.id === deviceId);
+  const turningOff = !!target && target.switchedOn;
+  let nextDevices = devices.map((d) =>
     d.id === deviceId ? { ...d, switchedOn: !d.switchedOn } : d,
   );
+  // 停电方向：若目标设备仍带电（被合闸的联络开关从另一侧反送），
+  // 自动分闸所有连接该设备的合闸联络开关，保证该设备可单独停电
+  const autoOpenedTies: string[] = [];
+  if (turningOff && target) {
+    let guard = 0;
+    while (guard < 8) {
+      const cur = computeEnergized(nextDevices);
+      if (cur.get(deviceId) !== true) break;
+      const opened = nextDevices.filter(
+        (d) =>
+          d.type === 'tieSwitch' &&
+          d.switchedOn &&
+          (d.tieConnections ?? []).some((c) => upstreamCodeOf(c) === target.code),
+      );
+      if (opened.length === 0) break;
+      const openedIds = new Set(opened.map((d) => d.id));
+      nextDevices = nextDevices.map((d) =>
+        openedIds.has(d.id) ? { ...d, switchedOn: false } : d,
+      );
+      for (const o of opened) {
+        if (!autoOpenedTies.includes(o.code)) autoOpenedTies.push(o.code);
+      }
+      guard += 1;
+    }
+  }
   const energized = computeEnergized(nextDevices);
   const records = buildLossRecords(nextDevices, energized);
 
@@ -298,7 +325,7 @@ export function toggleDevicePower(
     if (target && !affectedCodes.includes(target.code)) affectedCodes.push(target.code);
   }
 
-  return { nextDevices, energized, summary: { records, affectedCodes } };
+  return { nextDevices, energized, summary: { records, affectedCodes, autoOpenedTies } };
 }
 
 /** 统计带电/失电数量 */

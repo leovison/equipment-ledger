@@ -51,7 +51,7 @@ interface FormState {
   disposal: string;
   /** 备注 */
   remark: string;
-  /** 开关方向：v 垂直 / h 水平（仅 switch/doubleSwitch 有效） */
+  /** 开关方向：v 垂直 / h 水平（switch/doubleSwitch/tieSwitch 有效） */
   orientation: 'h' | 'v';
   /** 联络开关两侧连接设备（不分上下游，固定两行） */
   tieConnections: string[];
@@ -84,7 +84,7 @@ function formFromDevice(d: ElectricalDevice): FormState {
     position: d.position ?? '',
     disposal: d.disposal ?? '',
     remark: d.remark ?? '',
-    orientation: d.orientation ?? 'v',
+    orientation: d.orientation ?? (d.type === 'tieSwitch' ? 'h' : 'v'),
     tieConnections: d.tieConnections && d.tieConnections.length > 0 ? d.tieConnections : ['', ''],
   };
 }
@@ -225,7 +225,7 @@ export default function EditScreen() {
           position: form.position.trim() || undefined,
           disposal: form.disposal.trim() || undefined,
           remark: form.remark.trim() || undefined,
-          orientation: form.type === 'switch' || form.type === 'doubleSwitch' ? form.orientation : undefined,
+          orientation: form.type === 'switch' || form.type === 'doubleSwitch' || form.type === 'tieSwitch' ? form.orientation : undefined,
           tieConnections: form.type === 'tieSwitch' ? form.tieConnections.map((s) => s.trim()).filter(Boolean) : undefined,
         } as ElectricalDevice;
       });
@@ -260,7 +260,7 @@ export default function EditScreen() {
         switchedOn: true,
         x: upDev ? upDev.x : defaultX(form.type, data.devices.filter((d) => d.voltageLevel === form.voltageLevel && d.type === form.type).length),
         y: maxY + 18,
-        orientation: form.type === 'switch' || form.type === 'doubleSwitch' ? form.orientation : undefined,
+        orientation: form.type === 'switch' || form.type === 'doubleSwitch' || form.type === 'tieSwitch' ? form.orientation : undefined,
         tieConnections: form.type === 'tieSwitch' ? form.tieConnections.map((s) => s.trim()).filter(Boolean) : undefined,
       };
       nextDevices = [...data.devices, newDevice];
@@ -497,7 +497,13 @@ export default function EditScreen() {
                 <Pressable
                   key={t}
                   style={[styles.typeChip, form.type === t && styles.typeChipActive]}
-                  onPress={() => setFormField('type', t)}
+                  onPress={() =>
+                    setForm((prev) => ({
+                      ...prev,
+                      type: t,
+                      orientation: t === 'tieSwitch' ? 'h' : prev.orientation ?? 'v',
+                    }))
+                  }
                 >
                   <Text style={[styles.typeChipText, form.type === t && styles.typeChipTextActive]}>
                     {DEVICE_TYPE_NAMES[t]}
@@ -521,7 +527,7 @@ export default function EditScreen() {
               ))}
             </View>
 
-            {(form.type === 'switch' || form.type === 'doubleSwitch') && (
+            {(form.type === 'switch' || form.type === 'doubleSwitch' || form.type === 'tieSwitch') && (
               <>
                 <Text style={styles.label}>开关方向</Text>
                 <View style={styles.typeRow}>

@@ -67,10 +67,14 @@ export default function ManageScreen() {
       setData(nextData);
       void saveAppData(nextData);
 
+      const tieNote =
+        summary.autoOpenedTies && summary.autoOpenedTies.length > 0
+          ? `\n已自动分闸联络开关（解除反送）：${summary.autoOpenedTies.join('、')}。`
+          : '';
       if (summary.affectedCodes.length > 0) {
         Alert.alert(
           `${device.code} 已${action}`,
-          `已对 ${device.code} 执行${action}操作，受影响的设备共 ${summary.affectedCodes.length} 项，已生成失电处置清单。`,
+          `已对 ${device.code} 执行${action}操作，受影响的设备共 ${summary.affectedCodes.length} 项，已生成失电处置清单。${tieNote}`,
           [
             { text: '关闭', style: 'cancel' },
             { text: '查看失电处置', onPress: () => router.push('/loss-list', {}) },

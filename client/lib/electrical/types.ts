@@ -98,6 +98,8 @@ export interface LossSummary {
   records: LossRecord[];
   /** 直接因本次操作失电的设备编码集合 */
   affectedCodes: string[];
+  /** 本次操作自动分闸的联络开关编码（停电被反送时自动断开联络，保证可单独停电） */
+  autoOpenedTies?: string[];
 }
 
 /** 应用持久化数据 */
