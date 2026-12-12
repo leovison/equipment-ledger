@@ -17,55 +17,81 @@ import { upstreamCodeOf } from './types';
 
 /** 计算单个设备是否带电（基于上游关系，按拓扑序传播） */
 export function computeEnergized(devices: ElectricalDevice[]): Map<string, boolean> {
-  const byId = new Map<string, ElectricalDevice>();
-  for (const d of devices) byId.set(d.id, d);
-
-  // 建立 id -> code 映射，便于按编码查找
+  // 建立 code -> id 映射，便于按编码查找
   const codeToId = new Map<string, string>();
   for (const d of devices) codeToId.set(d.code, d.id);
 
-  // 拓扑排序：上游先算。使用 Kahn 算法 + 递归回溯兜底
+  // 迭代固定点：联络开关（tieSwitch）不分上下游、两侧连接设备带电互通，
+  // 会形成双向依赖，无法用单向 DFS 处理，因此改为迭代计算直到稳定。
   const energized = new Map<string, boolean>();
+  for (const d of devices) energized.set(d.id, false);
 
-  const visit = (device: ElectricalDevice, stack: Set<string>): boolean => {
-    const cached = energized.get(device.id);
-    if (cached !== undefined) return cached;
-    if (stack.has(device.id)) {
-      // 出现环：按自身投运状态兜底，避免死循环
-      const val = device.switchedOn;
-      energized.set(device.id, val);
-      return val;
-    }
-    stack.add(device.id);
-
-    const upstreamIds: string[] = [];
-    for (const code of device.upstreamCodes) {
+  const upstreamOf = (d: ElectricalDevice): string[] => {
+    const ids: string[] = [];
+    for (const code of d.upstreamCodes) {
       const upId = codeToId.get(upstreamCodeOf(code));
-      if (upId) upstreamIds.push(upId);
+      if (upId) ids.push(upId);
     }
-
-    let result: boolean;
-    if (upstreamIds.length === 0) {
-      // 无上游：视为电源点，带电状态只取决于自身投运
-      result = device.switchedOn;
-    } else {
-      // 有上游：任一上游带电则本设备带电；全部上游失电才失电
-      const anyUpstreamEnergized = upstreamIds.some((upId) => {
-        const up = byId.get(upId);
-        return up ? visit(up, stack) : false;
-      });
-      result = device.switchedOn && anyUpstreamEnergized;
+    return ids;
+  };
+  const connOf = (d: ElectricalDevice): string[] => {
+    const ids: string[] = [];
+    for (const code of d.tieConnections ?? []) {
+      const id = codeToId.get(upstreamCodeOf(code));
+      if (id) ids.push(id);
     }
-    energized.set(device.id, result);
-    stack.delete(device.id);
-    return result;
+    return ids;
   };
 
-  for (const d of devices) visit(d, new Set<string>());
+  const guard = Math.max(16, devices.length * 4 + 8);
+  let changed = true;
+  let round = 0;
+  // 反向映射：连接了某设备的所有合闸联络开关（switchedOn 在迭代中不变，只需构建一次）
+  const tieByConn = new Map<string, ElectricalDevice[]>();
+  for (const d of devices) {
+    if (d.type !== 'tieSwitch' || !d.switchedOn) continue;
+    for (const code of d.tieConnections ?? []) {
+      const id = codeToId.get(upstreamCodeOf(code));
+      if (!id) continue;
+      const arr = tieByConn.get(id) ?? [];
+      arr.push(d);
+      tieByConn.set(id, arr);
+    }
+  }
+  while (changed && round < guard) {
+    round += 1;
+    changed = false;
+    for (const d of devices) {
+      let v: boolean;
+      if (d.type === 'tieSwitch') {
+        // 联络开关：合闸（投运）且任一侧连接设备带电则自身带电
+        const conns = connOf(d);
+        v = d.switchedOn && conns.some((id) => energized.get(id) === true);
+      } else {
+        const ups = upstreamOf(d);
+        v = ups.length === 0 ? d.switchedOn : d.switchedOn && ups.some((id) => energized.get(id) === true);
+      }
+      // 联络传导增强（双向导通）：任一合闸联络开关连接本设备且任一侧带电 → 本设备带电；
+      // 用 OR 增强而非单独传导轮覆盖，避免电源点被基础规则反复重置为失电
+      const ties = tieByConn.get(d.id);
+      if (ties) {
+        for (const t of ties) {
+          if (connOf(t).some((id) => energized.get(id) === true)) {
+            v = true;
+            break;
+          }
+        }
+      }
+      if (v !== energized.get(d.id)) {
+        energized.set(d.id, v);
+        changed = true;
+      }
+    }
+  }
+
   return energized;
 }
 
-/** 计算单设备失电原因（供提示信息使用） */
 export function lossReasonOf(
   device: ElectricalDevice,
   energized: Map<string, boolean>,

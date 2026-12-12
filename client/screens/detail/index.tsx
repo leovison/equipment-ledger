@@ -52,6 +52,12 @@ export default function DetailScreen() {
   const upstreamDevices = useMemo(() => {
     if (!data || !device) return [] as ElectricalDevice[];
     const byCode = new Map(data.devices.map((d) => [d.code, d]));
+    if (device.type === 'tieSwitch') {
+      // 联络开关不分上下游，两侧连接设备
+      return (device.tieConnections ?? [])
+        .map((c) => byCode.get(upstreamCodeOf(c)))
+        .filter((d): d is ElectricalDevice => Boolean(d));
+    }
     return device.upstreamCodes
       .map((c) => byCode.get(upstreamCodeOf(c)))
       .filter((d): d is ElectricalDevice => Boolean(d));
@@ -59,6 +65,10 @@ export default function DetailScreen() {
 
   const downstreamDevices = useMemo(() => {
     if (!data || !device) return [] as ElectricalDevice[];
+    if (device.type === 'tieSwitch') {
+      // 连接了该联络开关的其他设备（不分上下游，两侧关联）
+      return data.devices.filter((d) => (d.tieConnections ?? []).some((c) => upstreamCodeOf(c) === device.code));
+    }
     return data.devices.filter((d) => d.upstreamCodes.some((u) => upstreamCodeOf(u) === device.code));
   }, [data, device]);
 
@@ -153,10 +163,14 @@ export default function DetailScreen() {
         {/* 上下游关系 */}
         <View style={styles.card}>
           <Text style={styles.cardTitle}>上下游关系</Text>
-          <Text style={styles.sectionHint}>按连线从上到下，上游失电、下游也失电；有两个上游时需上游全部停电才失电。</Text>
-          <Text style={styles.subLabel}>上游设备（{upstreamDevices.length}）</Text>
+          {device.type === 'tieSwitch' ? (
+            <Text style={styles.sectionHint}>联络开关不分上下游，两侧连接设备；合闸时任一侧带电即两侧均带电。</Text>
+          ) : (
+            <Text style={styles.sectionHint}>按连线从上到下，上游失电、下游也失电；有两个上游时需上游全部停电才失电。</Text>
+          )}
+          <Text style={styles.subLabel}>{device.type === 'tieSwitch' ? `连接设备（${upstreamDevices.length}）` : `上游设备（${upstreamDevices.length}）`}</Text>
           {upstreamDevices.length === 0 ? (
-            <Text style={styles.emptyLine}>无（电源点）</Text>
+            <Text style={styles.emptyLine}>{device.type === 'tieSwitch' ? '无' : '无（电源点）'}</Text>
           ) : (
             upstreamDevices.map((u) => {
               const uOn = energized.get(u.id) === true;
@@ -171,7 +185,7 @@ export default function DetailScreen() {
               );
             })
           )}
-          <Text style={[styles.subLabel, { marginTop: 12 }]}>下游设备（{downstreamDevices.length}）</Text>
+          <Text style={[styles.subLabel, { marginTop: 12 }]}>{device.type === 'tieSwitch' ? '关联设备' : '下游设备'}（{downstreamDevices.length}）</Text>
           {downstreamDevices.length === 0 ? (
             <Text style={styles.emptyLine}>无</Text>
           ) : (

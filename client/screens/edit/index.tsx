@@ -36,7 +36,7 @@ import {
 } from '../../lib/electrical/types';
 
 const VOLTAGE_LEVELS: VoltageLevel[] = ['10kV', '400V', '220kV', '220V', '48V'];
-const DEVICE_TYPES: DeviceType[] = ['busbar', 'switch', 'doubleSwitch', 'doubleTransformer', 'transformer', 'load', 'generator', 'battery'];
+const DEVICE_TYPES: DeviceType[] = ['busbar', 'switch', 'doubleSwitch', 'tieSwitch', 'doubleTransformer', 'transformer', 'load', 'generator', 'battery'];
 
 interface FormState {
   code: string;
@@ -53,6 +53,8 @@ interface FormState {
   remark: string;
   /** 开关方向：v 垂直 / h 水平（仅 switch/doubleSwitch 有效） */
   orientation: 'h' | 'v';
+  /** 联络开关两侧连接设备（不分上下游，固定两行） */
+  tieConnections: string[];
 }
 
 function emptyForm(level: VoltageLevel): FormState {
@@ -67,6 +69,7 @@ function emptyForm(level: VoltageLevel): FormState {
     disposal: '',
     remark: '',
     orientation: 'v',
+    tieConnections: ['', ''],
   };
 }
 
@@ -82,6 +85,7 @@ function formFromDevice(d: ElectricalDevice): FormState {
     disposal: d.disposal ?? '',
     remark: d.remark ?? '',
     orientation: d.orientation ?? 'v',
+    tieConnections: d.tieConnections && d.tieConnections.length > 0 ? d.tieConnections : ['', ''],
   };
 }
 
@@ -100,6 +104,7 @@ export default function EditScreen() {
   const [pickerVisible, setPickerVisible] = useState(false);
   const [pickerIndex, setPickerIndex] = useState(0);
   const [pickerQuery, setPickerQuery] = useState('');
+  const [pickerTarget, setPickerTarget] = useState<'upstream' | 'tie'>('upstream');
 
   const load = useCallback(async () => {
     const d = await loadAppData();
@@ -221,6 +226,7 @@ export default function EditScreen() {
           disposal: form.disposal.trim() || undefined,
           remark: form.remark.trim() || undefined,
           orientation: form.type === 'switch' || form.type === 'doubleSwitch' ? form.orientation : undefined,
+          tieConnections: form.type === 'tieSwitch' ? form.tieConnections.map((s) => s.trim()).filter(Boolean) : undefined,
         } as ElectricalDevice;
       });
       // 若编码被修改，更新所有下游设备的 upstreamCodes 引用
@@ -255,6 +261,7 @@ export default function EditScreen() {
         x: upDev ? upDev.x : defaultX(form.type, data.devices.filter((d) => d.voltageLevel === form.voltageLevel && d.type === form.type).length),
         y: maxY + 18,
         orientation: form.type === 'switch' || form.type === 'doubleSwitch' ? form.orientation : undefined,
+        tieConnections: form.type === 'tieSwitch' ? form.tieConnections.map((s) => s.trim()).filter(Boolean) : undefined,
       };
       nextDevices = [...data.devices, newDevice];
     }
@@ -343,11 +350,21 @@ export default function EditScreen() {
     });
   }, []);
 
-  /** 打开上游设备选择弹窗 */
-  const openPicker = useCallback((index: number) => {
+  /** 打开设备选择弹窗（upstream=上游；tie=联络开关连接设备） */
+  const openPicker = useCallback((index: number, target: 'upstream' | 'tie' = 'upstream') => {
     setPickerIndex(index);
+    setPickerTarget(target);
     setPickerQuery('');
     setPickerVisible(true);
+  }, []);
+
+  /** 更新联络开关指定连接设备输入行 */
+  const updateTieConn = useCallback((index: number, value: string) => {
+    setForm((prev) => {
+      const next = [...prev.tieConnections];
+      next[index] = value;
+      return { ...prev, tieConnections: next };
+    });
   }, []);
 
   /** 上游候选设备：全部现有设备（排除自身），按编码/名称模糊搜索 */
@@ -528,6 +545,27 @@ export default function EditScreen() {
               </>
             )}
 
+            {form.type === 'tieSwitch' ? (
+              <>
+                <Text style={styles.label}>连接设备（不分上下游，两侧各一个）</Text>
+                <Text style={styles.labelHint}>联络开关两侧连接设备，点击「选择」可从现有设备中搜索选取；也可直接输入编码</Text>
+                {form.tieConnections.map((conn, idx) => (
+                  <View key={idx} style={styles.upstreamRow}>
+                    <TextInput
+                      style={[styles.input, styles.upstreamInput]}
+                      value={conn}
+                      onChangeText={(v) => updateTieConn(idx, v)}
+                      placeholder={`连接设备 ${idx + 1}，如 108BB`}
+                      placeholderTextColor="#9FB3C8"
+                    />
+                    <Pressable style={styles.upstreamPickBtn} onPress={() => openPicker(idx, 'tie')}>
+                      <Text style={styles.upstreamPickText}>选择</Text>
+                    </Pressable>
+                  </View>
+                ))}
+              </>
+            ) : (
+            <>
             <Text style={styles.label}>上游供电设备{allCodes.length > 0 ? `（共 ${allCodes.length} 台可选）` : ''}</Text>
             <Text style={styles.labelHint}>点击「选择」可从现有设备中搜索选取；也可直接输入编码；留空表示电源</Text>
             {form.upstreamCodes.map((up, idx) => (
@@ -555,6 +593,8 @@ export default function EditScreen() {
             <Pressable style={styles.upstreamAddBtn} onPress={addUpstream}>
               <Text style={styles.upstreamAddText}>＋ 添加上游</Text>
             </Pressable>
+            </>
+            )}
 
             <Text style={styles.label}>柜号</Text>
             <TextInput
@@ -617,7 +657,9 @@ export default function EditScreen() {
         <View style={styles.pickerRoot}>
           <View style={styles.pickerCard}>
             <View style={styles.pickerHeader}>
-              <Text style={styles.pickerTitle}>选择上游设备（第 {pickerIndex + 1} 行）</Text>
+              <Text style={styles.pickerTitle}>
+                {pickerTarget === 'tie' ? '选择连接设备' : '选择上游设备'}（第 {pickerIndex + 1} 行）
+              </Text>
               <Pressable onPress={() => setPickerVisible(false)} hitSlop={8}>
                 <Text style={styles.pickerClose}>✕</Text>
               </Pressable>
@@ -648,19 +690,24 @@ export default function EditScreen() {
                             {
                               text: '出线1',
                               onPress: () => {
-                                updateUpstream(pickerIndex, `${d.code}#1`);
+                                if (pickerTarget === 'tie') updateTieConn(pickerIndex, `${d.code}#1`);
+                                else updateUpstream(pickerIndex, `${d.code}#1`);
                                 setPickerVisible(false);
                               },
                             },
                             {
                               text: '出线2',
                               onPress: () => {
-                                updateUpstream(pickerIndex, `${d.code}#2`);
+                                if (pickerTarget === 'tie') updateTieConn(pickerIndex, `${d.code}#2`);
+                                else updateUpstream(pickerIndex, `${d.code}#2`);
                                 setPickerVisible(false);
                               },
                             },
                           ],
                         );
+                      } else if (pickerTarget === 'tie') {
+                        updateTieConn(pickerIndex, d.code);
+                        setPickerVisible(false);
                       } else {
                         updateUpstream(pickerIndex, d.code);
                         setPickerVisible(false);

@@ -99,6 +99,7 @@ export function parseType(raw: string): DeviceType | null {
   if (/^busbar$|母线|母排/.test(v)) return 'busbar';
   if (/^doubleswitch$|^double$|^ds$|双切|双投|双掷|转换开关/.test(v)) return 'doubleSwitch';
   if (/^doubletransformer$|^dt$|双出线|双绕组/.test(v)) return 'doubleTransformer';
+  if (/^tieswitch$|^tie$|^ts$|联络开关|联络|母联/.test(v)) return 'tieSwitch';
   if (/^switch$|开关|断路器|刀闸|隔离开关/.test(v)) return 'switch';
   if (/^transformer$|^trans$|变压器|变电/.test(v)) return 'transformer';
   if (/^generator$|^gen$|发电机|发电机组|柴油机|柴发/.test(v)) return 'generator';
@@ -223,6 +224,7 @@ const LAYER_Y: Record<DeviceType, number> = {
   busbar: 20,
   switch: 38,
   doubleSwitch: 38,
+  tieSwitch: 38,
   doubleTransformer: 38,
   load: 56,
 };

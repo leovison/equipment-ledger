@@ -6,7 +6,7 @@
 export type VoltageLevel = '10kV' | '400V' | '220kV' | '220V' | '48V';
 
 /** 设备类型 */
-export type DeviceType = 'busbar' | 'switch' | 'doubleSwitch' | 'doubleTransformer' | 'transformer' | 'load' | 'generator' | 'battery';
+export type DeviceType = 'busbar' | 'switch' | 'doubleSwitch' | 'doubleTransformer' | 'transformer' | 'load' | 'generator' | 'battery' | 'tieSwitch';
 
 /** 设备类型中文名 */
 export const DEVICE_TYPE_NAMES: Record<DeviceType, string> = {
@@ -18,6 +18,7 @@ export const DEVICE_TYPE_NAMES: Record<DeviceType, string> = {
   load: '负荷',
   generator: '发电机',
   battery: '蓄电池',
+  tieSwitch: '联络开关',
 };
 
 /** 电气设备节点 */
@@ -53,6 +54,8 @@ export interface ElectricalDevice {
   layoutManual?: boolean;
   /** 开关/双切开关方向：v 垂直（上下接线，默认）、h 水平（左右接线） */
   orientation?: 'h' | 'v';
+  /** 联络开关两侧连接设备编码（不分上下游，两个连接端） */
+  tieConnections?: string[];
 }
 
 /** 失电清单条目 */

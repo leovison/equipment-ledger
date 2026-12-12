@@ -47,6 +47,7 @@ function hitSizeFor(d: ElectricalDevice, width: number): { w: number; h: number 
   }
   if (d.type === 'switch') return d.orientation === 'h' ? { w: 32, h: 44 } : { w: 44, h: 32 };
   if (d.type === 'doubleSwitch') return d.orientation === 'h' ? { w: 40, h: 44 } : { w: 44, h: 40 };
+  if (d.type === 'tieSwitch') return { w: 44, h: 32 };
   if (d.type === 'doubleTransformer') return { w: 44, h: 56 };
   if (d.type === 'transformer') return { w: 36, h: 48 };
   if (d.type === 'generator') return { w: 42, h: 42 };
@@ -191,6 +192,19 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
         }
       }
       if (toN > 0) toCount.set(d.id, toN);
+      // 联络开关：连接设备（不分上下游），两侧各一个
+      if (d.type === 'tieSwitch') {
+        let tieN = 0;
+        for (const conn of d.tieConnections ?? []) {
+          const from = byCode.get(upstreamCodeOf(conn));
+          if (from) {
+            const key = fromKey(from, conn);
+            fromCount.set(key, (fromCount.get(key) ?? 0) + 1);
+            tieN += 1;
+          }
+        }
+        if (tieN > 0) toCount.set(d.id, tieN);
+      }
     }
     const fromIdx = new Map<string, number>();
     const toIdx = new Map<string, number>();
@@ -214,6 +228,28 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
             toCnt: toCount.get(d.id) ?? 1,
           });
         }
+      }
+      // 联络开关连接边：from=连接设备、to=联络开关；按顺序接入左端/右端
+      if (d.type === 'tieSwitch') {
+        (d.tieConnections ?? []).forEach((conn, i) => {
+          const from = byCode.get(upstreamCodeOf(conn));
+          if (!from) return;
+          const key = fromKey(from, conn);
+          const idx = fromIdx.get(key) ?? 0;
+          fromIdx.set(key, idx + 1);
+          const tIdx = toIdx.get(d.id) ?? 0;
+          toIdx.set(d.id, tIdx + 1);
+          const { port } = splitUpstreamRef(conn);
+          list.push({
+            from,
+            to: d,
+            idx,
+            cnt: fromCount.get(key) ?? 1,
+            port: from.type === 'doubleTransformer' ? (port ?? '1') : null,
+            toIdx: tIdx,
+            toCnt: toCount.get(d.id) ?? 1,
+          });
+        });
       }
     }
     return list;
@@ -287,6 +323,10 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
         const startOffset = cnt > 1 ? (idx - (cnt - 1) / 2) * 6 : 0;
         x1 = px(posOf(from).x) + portX + startOffset;
         y1 = py(posOf(from).y) + 22;
+      } else if (from.type === 'tieSwitch') {
+        // 联络开关：从右端引出（左端留给另一条连接边）
+        x1 = px(posOf(from).x) + 22;
+        y1 = py(posOf(from).y);
       } else {
         const startOffset = cnt > 1 ? (idx - (cnt - 1) / 2) * 8 : 0;
         if (from.type === 'switch' && from.orientation === 'h') {
@@ -310,6 +350,10 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
           x2 = px(posOf(to).x) + toOffset;
           y2 = py(posOf(to).y) + 16;
         }
+      } else if (to.type === 'tieSwitch') {
+        // 联络开关：第一条连接边接入左端、第二条接入右端
+        x2 = px(posOf(to).x) + (toIdx === 0 ? -22 : 22);
+        y2 = py(posOf(to).y);
       } else if (to.type === 'switch' && to.orientation === 'h') {
         // 水平开关：上游端在左侧，下游接入左端
         x2 = px(posOf(to).x) - 24;
@@ -846,6 +890,9 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
       }
       return <Rect x={x - 22} y={y - 20} width={44} height={40} rx={8} fill={dragFill} {...dragProps} {...pen} />;
     }
+    if (d.type === 'tieSwitch') {
+      return <Rect x={x - 22} y={y - 16} width={44} height={32} rx={6} fill={dragFill} {...dragProps} {...pen} />;
+    }
     if (d.type === 'doubleTransformer') {
       return <Rect x={x - 22} y={y - 28} width={44} height={56} rx={8} fill={dragFill} {...dragProps} {...pen} />;
     }
@@ -934,6 +981,35 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
                           />
                           {/* 下端导线（下游接线端） */}
                           <Line x1={x} y1={y + 6} x2={x} y2={y + 14} stroke={color} strokeWidth={2.5} />
+                        {hitArea(d, x, y)}
+                        </G>
+                        {renderLabel(d, x, y)}
+                      </G>
+                    );
+                  case 'tieSwitch':
+                    // 联络开关：不分上下游，两侧各连接一台设备；水平布置——
+                    // 左/右接线端导线 + 竖叉静触点，中间动臂合闸=水平接通（两侧双向导通），分闸=右端上翘断开
+                    return (
+                      <G key={d.id}>
+                        <G>
+                          {/* 左接线端导线（连接设备1） */}
+                          <Line x1={x - 22} y1={y} x2={x - 12} y2={y} stroke={color} strokeWidth={2.5} />
+                          {/* 右接线端导线（连接设备2） */}
+                          <Line x1={x + 12} y1={y} x2={x + 22} y2={y} stroke={color} strokeWidth={2.5} />
+                          {/* 左竖叉静触点 */}
+                          <Line x1={x - 8} y1={y - 3.5} x2={x - 8} y2={y + 3.5} stroke={color} strokeWidth={2.2} />
+                          {/* 右竖叉静触点 */}
+                          <Line x1={x + 8} y1={y - 3.5} x2={x + 8} y2={y + 3.5} stroke={color} strokeWidth={2.2} />
+                          {/* 动臂：合闸=水平接通，分闸=右端上翘断开 */}
+                          <Line
+                            x1={x - 8}
+                            y1={y}
+                            x2={on ? x + 8 : x + 2}
+                            y2={on ? y : y - 9}
+                            stroke={color}
+                            strokeWidth={2.5}
+                            strokeLinecap="round"
+                          />
                         {hitArea(d, x, y)}
                         </G>
                         {renderLabel(d, x, y)}
