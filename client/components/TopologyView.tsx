@@ -153,10 +153,10 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
   }, [devices, minY, maxY]);
 
   const px = useCallback(
-    (v: number) => ((v - minX) / 100) * width,
-    [width, minX],
+    (v: number) => ((v - minX) / (maxX - minX)) * width,
+    [width, minX, maxX],
   );
-  const py = useCallback((v: number) => TOP_PAD + ((v - minY) / 100) * (height - TOP_PAD * 2), [height, minY]);
+  const py = useCallback((v: number) => TOP_PAD + ((v - minY) / (maxY - minY)) * (height - TOP_PAD * 2), [height, minY, maxY]);
 
   const edges = useMemo(() => {
     const byCode = new Map<string, ElectricalDevice>();
@@ -547,8 +547,8 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
           const dist = Math.abs(e.translationX) + Math.abs(e.translationY);
           if (dist < TAP_DRAG_THRESHOLD) return;
           runOnJS(setDraggingDeviceId)(d.id);
-          const kx = 100 / width;
-          const ky = 100 / (height - TOP_PAD * 2);
+          const kx = (maxX - minX) / width;
+          const ky = (maxY - minY) / (height - TOP_PAD * 2);
           const nx = Math.round((st.x0 + e.translationX * kx) / GRID) * GRID;
           const ny = Math.round((st.y0 + e.translationY * ky) / GRID) * GRID;
           runOnJS(updateDrag)(d.id, nx, ny);
@@ -560,8 +560,8 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
           if (dist < TAP_DRAG_THRESHOLD) {
             runOnJS(handleTapCandidate)(d.id);
           } else {
-            const kx = 100 / width;
-            const ky = 100 / (height - TOP_PAD * 2);
+            const kx = (maxX - minX) / width;
+            const ky = (maxY - minY) / (height - TOP_PAD * 2);
             const nx = Math.round((st.x0 + e.translationX * kx) / GRID) * GRID;
             const ny = Math.round((st.y0 + e.translationY * ky) / GRID) * GRID;
             runOnJS(commitDrag)(d.id, nx, ny);
@@ -638,14 +638,15 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
     if (containerWidth <= 0 || width <= 0 || height <= 0) return;
     const vh = viewportHeight && viewportHeight > 0 ? viewportHeight : containerHeight;
     if (vh <= 0) return;
-    const fs = Math.min(containerWidth / width, vh / height, 1);
+    // 最大化居中展示全图：允许放大到填满可视区（宽高取较小者），居中放置
+    const fs = Math.min(containerWidth / width, vh / height);
     scale.value = fs;
     savedScale.value = fs;
     tx.value = (containerWidth - width * fs) / 2;
     ty.value = (vh - height * fs) / 2;
     savedTx.value = tx.value;
     savedTy.value = ty.value;
-    if (fs < 1) {
+    if (fs !== 1) {
       zoomVisible.value = 1;
       runOnJS(setZoomActive)(true);
     }
