@@ -661,6 +661,11 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
     [devices, onDevicePress],
   );
 
+  /** 手动操作（拖动/缩放/平移）后停止初始自动 fit，保持用户当前视图 */
+  const disableFit = useCallback(() => {
+    fitEnabled.current = false;
+  }, []);
+
   /**
    * 设备拖动（Visio 式：按下即拖，松手落位）——每设备独立手势层：
    * - 每个设备一个独立 Pan 手势 + 独立 GestureDetector，挂在该设备的透明命中 View 上；
@@ -691,6 +696,9 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
         })
         .onStart(() => {
           dragActiveSV.value = true;
+          // 拖动设备属于用户手动操作：停止初始自动 fit，
+          // 避免拖动引起画布宽高变化（自适应画布）时 fit effect 重新执行把视图跳回初始视图
+          runOnJS(disableFit)();
         })
         .onUpdate((e) => {
           const st = dragSV.value;
@@ -730,7 +738,7 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
           runOnJS(setDraggingDeviceId)(null);
         });
     });
-  }, [devices, width, height, updateDrag, commitDrag, viewMode, handleTapCandidate]);
+  }, [devices, width, height, updateDrag, commitDrag, viewMode, handleTapCandidate, disableFit]);
   const pan = useMemo(
     () => {
     let basePan = Gesture.Pan()
