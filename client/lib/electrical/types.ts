@@ -109,13 +109,17 @@ export interface AppData {
   updatedAt: string;
 }
 
-/** 解析上游引用：支持 "CODE" 与 "CODE#1"/"CODE#2"（双出线变压器出线端口） */
-export function splitUpstreamRef(raw: string): { code: string; port: '1' | '2' | null } {
+/** 解析上游引用：支持 "CODE" 与 "CODE#1"/"CODE#2"（双出线变压器出线端口）、"CODE#C1"/"CODE#C2"（联络开关对方触点） */
+export type UpstreamPort = '1' | '2' | 'C1' | 'C2' | null;
+export function splitUpstreamRef(raw: string): { code: string; port: UpstreamPort } {
   const idx = raw.indexOf('#');
   if (idx > 0) {
     const code = raw.slice(0, idx);
     const port = raw.slice(idx + 1);
-    return { code, port: port === '1' || port === '2' ? (port as '1' | '2') : null };
+    if (port === '1' || port === '2' || port === 'C1' || port === 'C2') {
+      return { code, port };
+    }
+    return { code, port: null };
   }
   return { code: raw, port: null };
 }

@@ -85,7 +85,11 @@ function formFromDevice(d: ElectricalDevice): FormState {
     disposal: d.disposal ?? '',
     remark: d.remark ?? '',
     orientation: d.orientation ?? (d.type === 'tieSwitch' ? 'h' : 'v'),
-    tieConnections: d.tieConnections && d.tieConnections.length > 0 ? d.tieConnections : ['', ''],
+    tieConnections: (() => {
+      const ties = d.tieConnections && d.tieConnections.length > 0 ? [...d.tieConnections] : [];
+      while (ties.length < 2) ties.push('');
+      return ties.slice(0, 2);
+    })(),
   };
 }
 
@@ -226,7 +230,7 @@ export default function EditScreen() {
           disposal: form.disposal.trim() || undefined,
           remark: form.remark.trim() || undefined,
           orientation: form.type === 'switch' || form.type === 'doubleSwitch' || form.type === 'tieSwitch' ? form.orientation : undefined,
-          tieConnections: form.type === 'tieSwitch' ? form.tieConnections.map((s) => s.trim()).filter(Boolean) : undefined,
+          tieConnections: form.type === 'tieSwitch' ? form.tieConnections.map((s) => s.trim()) : undefined,
         } as ElectricalDevice;
       });
       // 若编码被修改，更新所有下游设备的 upstreamCodes 引用
@@ -261,7 +265,7 @@ export default function EditScreen() {
         x: upDev ? upDev.x : defaultX(form.type, data.devices.filter((d) => d.voltageLevel === form.voltageLevel && d.type === form.type).length),
         y: maxY + 18,
         orientation: form.type === 'switch' || form.type === 'doubleSwitch' || form.type === 'tieSwitch' ? form.orientation : undefined,
-        tieConnections: form.type === 'tieSwitch' ? form.tieConnections.map((s) => s.trim()).filter(Boolean) : undefined,
+        tieConnections: form.type === 'tieSwitch' ? form.tieConnections.map((s) => s.trim()) : undefined,
       };
       nextDevices = [...data.devices, newDevice];
     }
@@ -553,15 +557,15 @@ export default function EditScreen() {
 
             {form.type === 'tieSwitch' ? (
               <>
-                <Text style={styles.label}>连接设备（不分上下游，两侧各一个）</Text>
-                <Text style={styles.labelHint}>联络开关两侧连接设备，点击「选择」可从现有设备中搜索选取；也可直接输入编码</Text>
+                <Text style={styles.label}>触点连接设备（固定两个触点，不分上下游）</Text>
+                <Text style={styles.labelHint}>触点1 / 触点2 各连接一台设备；对方为联络开关时需选择对方触点（如 108BB#C2），相同触点对之间只画一根连线</Text>
                 {form.tieConnections.map((conn, idx) => (
                   <View key={idx} style={styles.upstreamRow}>
                     <TextInput
                       style={[styles.input, styles.upstreamInput]}
                       value={conn}
                       onChangeText={(v) => updateTieConn(idx, v)}
-                      placeholder={`连接设备 ${idx + 1}，如 108BB`}
+                      placeholder={`触点${idx + 1} 连接设备，如 108BB 或 108BB#C1`}
                       placeholderTextColor="#9FB3C8"
                     />
                     <Pressable style={styles.upstreamPickBtn} onPress={() => openPicker(idx, 'tie')}>
@@ -712,8 +716,32 @@ export default function EditScreen() {
                           ],
                         );
                       } else if (pickerTarget === 'tie') {
-                        updateTieConn(pickerIndex, d.code);
-                        setPickerVisible(false);
+                        if (d.type === 'tieSwitch') {
+                          Alert.alert(
+                            '选择对方触点',
+                            `设备 "${d.code}" 是联络开关，请选择连接它的哪个触点：`,
+                            [
+                              { text: '取消', style: 'cancel' },
+                              {
+                                text: '触点1',
+                                onPress: () => {
+                                  updateTieConn(pickerIndex, `${d.code}#C1`);
+                                  setPickerVisible(false);
+                                },
+                              },
+                              {
+                                text: '触点2',
+                                onPress: () => {
+                                  updateTieConn(pickerIndex, `${d.code}#C2`);
+                                  setPickerVisible(false);
+                                },
+                              },
+                            ],
+                          );
+                        } else {
+                          updateTieConn(pickerIndex, d.code);
+                          setPickerVisible(false);
+                        }
                       } else {
                         updateUpstream(pickerIndex, d.code);
                         setPickerVisible(false);

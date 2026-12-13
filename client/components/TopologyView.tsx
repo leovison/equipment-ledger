@@ -94,6 +94,8 @@ export interface TopologyViewHandle {
 
 const CANVAS_HEIGHT = 560;
 const TOP_PAD = 28;
+/** 画布横向留白：保证最右侧/最左侧设备图符与连线端点完整显示不被裁剪 */
+const X_PAD = 70;
 const MIN_SCALE = 0.5;
 /** 设备拖动时的栅格步长（百分比）：移动按栅格吸附，便于对齐 */
 const GRID = 2;
@@ -173,7 +175,8 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
     }
     const maxRowCount = Math.max(1, ...countByRow.values());
     const base = containerWidth > 0 ? containerWidth : Math.min(windowWidth - 32, 420);
-    return Math.max(base, (base * (maxX - minX)) / 100, maxRowCount * SLOT_WIDTH);
+    // 横向留白：左右各 X_PAD，保证最右/最左设备图符完整（px(maxX)=width-X_PAD）
+    return Math.max(base + X_PAD * 2, ((base * (maxX - minX)) / 100) + X_PAD * 2, maxRowCount * SLOT_WIDTH + X_PAD * 2);
   }, [containerWidth, windowWidth, devices, minX, maxX]);
 
   // 画布自动扩展：高度按设备 y 实际范围（可超出 0-100）动态增长
@@ -182,7 +185,7 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
   }, [devices, minY, maxY]);
 
   const px = useCallback(
-    (v: number) => ((v - minX) / (maxX - minX)) * width,
+    (v: number) => X_PAD + ((v - minX) / (maxX - minX)) * (width - X_PAD * 2),
     [width, minX, maxX],
   );
   const py = useCallback((v: number) => TOP_PAD + ((v - minY) / (maxY - minY)) * (height - TOP_PAD * 2), [height, minY, maxY]);
@@ -190,18 +193,35 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
   const edges = useMemo(() => {
     const byCode = new Map<string, ElectricalDevice>();
     for (const d of devices) byCode.set(d.code, d);
-    // 联络开关连接去重：连接位置和设备相同的重复连接只保留一根线（同一设备编码只连一次）
-    const dedupeTieConns = (d: ElectricalDevice): string[] => {
-      const seen = new Set<string>();
-      const out: string[] = [];
-      for (const conn of d.tieConnections ?? []) {
-        const code = upstreamCodeOf(conn);
-        if (seen.has(code)) continue;
-        seen.add(code);
-        out.push(conn);
+    // 联络开关连接边收集：固定两个触点（行0=触点1、行1=触点2），
+    // 对方为联络开关时可指定对方触点（CODE#C1/C2）；相同触点对之间只画一根线
+    // （开关1触点2→开关2触点1 与 开关2触点1→开关1触点2 视为同一根线，去重）
+    const tieEdges: {
+      from: ElectricalDevice;
+      to: ElectricalDevice;
+      toContact: number; // 本开关触点 1|2
+      fromContact: number | null; // 对方触点 1|2（对方为联络开关时）
+      conn: string;
+    }[] = [];
+    {
+      const tieKeys = new Set<string>();
+      for (const d of devices) {
+        if (d.type !== 'tieSwitch') continue;
+        (d.tieConnections ?? []).forEach((conn, i) => {
+          const from = byCode.get(upstreamCodeOf(conn));
+          if (!from) return;
+          const toContact = i + 1;
+          const ref = splitUpstreamRef(conn);
+          const fromContact = ref.port === 'C2' ? 2 : ref.port === 'C1' ? 1 : null; // 对方触点：C2→2、C1→1、普通设备无触点
+          const a = `${d.code}#C${toContact}`;
+          const b = `${from.code}${from.type === 'tieSwitch' ? `#C${fromContact ?? 1}` : ''}`;
+          const key = [a, b].sort().join('|');
+          if (tieKeys.has(key)) return;
+          tieKeys.add(key);
+          tieEdges.push({ from, to: d, toContact, fromContact, conn });
+        });
       }
-      return out;
-    };
+    }
     const list: {
       from: ElectricalDevice;
       to: ElectricalDevice;
@@ -210,6 +230,8 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
       port: '1' | '2' | null;
       toIdx: number;
       toCnt: number;
+      fromContact: number | null;
+      toContact: number;
     }[] = [];
     // 上游端分组键：双出线变压器按出线端口分组（出线1/出线2 各自独立错开），其余按设备分组
     const fromKey = (f: ElectricalDevice, up: string): string => {
@@ -232,16 +254,14 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
         }
       }
       if (toN > 0) toCount.set(d.id, toN);
-      // 联络开关：连接设备（不分上下游），两侧各一个（同一设备去重，只连一根线）
+      // 联络开关：触点对去重后的连接边参与计数
       if (d.type === 'tieSwitch') {
         let tieN = 0;
-        for (const conn of dedupeTieConns(d)) {
-          const from = byCode.get(upstreamCodeOf(conn));
-          if (from) {
-            const key = fromKey(from, conn);
-            fromCount.set(key, (fromCount.get(key) ?? 0) + 1);
-            tieN += 1;
-          }
+        for (const te of tieEdges) {
+          if (te.to.id !== d.id) continue;
+          const key = fromKey(te.from, te.conn);
+          fromCount.set(key, (fromCount.get(key) ?? 0) + 1);
+          tieN += 1;
         }
         if (tieN > 0) toCount.set(d.id, tieN);
       }
@@ -263,33 +283,37 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
             to: d,
             idx,
             cnt: fromCount.get(key) ?? 1,
-            port: from.type === 'doubleTransformer' ? (port ?? '1') : null,
+            port: from.type === 'doubleTransformer' ? (port === '1' || port === '2' ? port : '1') : null,
             toIdx: tIdx,
             toCnt: toCount.get(d.id) ?? 1,
+            // 普通上游引用也可指定联络开关对方触点（TS#C1/C2），否则默认触点2（右/下端）
+            fromContact: from.type === 'tieSwitch' ? (port === 'C1' ? 1 : port === 'C2' ? 2 : null) : null,
+            toContact: 1,
           });
         }
       }
-      // 联络开关连接边：from=连接设备、to=联络开关；同一设备去重后按顺序接入左端/右端
+      // 联络开关连接边：from=连接设备、to=联络开关；触点1接入左端/上端、触点2接入右端/下端
       if (d.type === 'tieSwitch') {
-        dedupeTieConns(d).forEach((conn, i) => {
-          const from = byCode.get(upstreamCodeOf(conn));
-          if (!from) return;
-          const key = fromKey(from, conn);
+        for (const te of tieEdges) {
+          if (te.to.id !== d.id) continue;
+          const key = fromKey(te.from, te.conn);
           const idx = fromIdx.get(key) ?? 0;
           fromIdx.set(key, idx + 1);
           const tIdx = toIdx.get(d.id) ?? 0;
           toIdx.set(d.id, tIdx + 1);
-          const { port } = splitUpstreamRef(conn);
+          const { port } = splitUpstreamRef(te.conn);
           list.push({
-            from,
+            from: te.from,
             to: d,
             idx,
             cnt: fromCount.get(key) ?? 1,
-            port: from.type === 'doubleTransformer' ? (port ?? '1') : null,
+            port: te.from.type === 'doubleTransformer' ? (port === '1' || port === '2' ? port : '1') : null,
             toIdx: tIdx,
             toCnt: toCount.get(d.id) ?? 1,
+            fromContact: te.fromContact,
+            toContact: te.toContact,
           });
-        });
+        }
       }
     }
     return list;
@@ -338,7 +362,7 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
     const EPS = 4.5; // 忽略距段端点过近的接触（相邻边共享端点不算交叉）
     const ptsList: { x: number; y: number }[][] = [];
     const geoms: { id: string; on: boolean }[] = [];
-    for (const { from, to, idx, cnt, port, toIdx, toCnt } of edges) {
+    for (const { from, to, idx, cnt, port, toIdx, toCnt, fromContact, toContact } of edges) {
       const on = isOn(to);
       geoms.push({ id: `${from.id}_${to.id}`, on });
       let x1: number;
@@ -361,12 +385,14 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
         x1 = px(posOf(from).x) + portX + startOffset;
         y1 = py(posOf(from).y) + 22;
       } else if (from.type === 'tieSwitch') {
-        // 联络开关：水平从右端引出、垂直从下端引出（另一端留给另一条连接边）
+        // 联络开关引出端：触点1=左端/上端、触点2=右端/下端（对方触点由连接指定；
+        // 普通上游引用无触点信息时默认触点2，保持原右端/下端引出）
+        const fc = fromContact ?? 2;
         if (from.orientation === 'v') {
           x1 = px(posOf(from).x);
-          y1 = py(posOf(from).y) + 22;
+          y1 = py(posOf(from).y) + (fc === 1 ? -22 : 22);
         } else {
-          x1 = px(posOf(from).x) + 22;
+          x1 = px(posOf(from).x) + (fc === 1 ? -22 : 22);
           y1 = py(posOf(from).y);
         }
       } else {
@@ -393,12 +419,12 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
           y2 = py(posOf(to).y) + 16;
         }
       } else if (to.type === 'tieSwitch') {
-        // 联络开关：水平第一条接入左端、第二条接入右端；垂直第一条接入上端、第二条接入下端
+        // 联络开关：触点1接入左端/上端、触点2接入右端/下端
         if (to.orientation === 'v') {
           x2 = px(posOf(to).x);
-          y2 = py(posOf(to).y) + (toIdx === 0 ? -22 : 22);
+          y2 = py(posOf(to).y) + (toContact === 1 ? -22 : 22);
         } else {
-          x2 = px(posOf(to).x) + (toIdx === 0 ? -22 : 22);
+          x2 = px(posOf(to).x) + (toContact === 1 ? -22 : 22);
           y2 = py(posOf(to).y);
         }
       } else if (to.type === 'switch' && to.orientation === 'h') {
@@ -594,11 +620,10 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
           const k = newScale / s0;
           scale.value = newScale;
           const b = pinchBase.value;
-          // 围绕视野中心缩放（内容不随缩小移出视野），并叠加双指 focal 位移平移
-          const cx = width / 2;
-          const cy = height / 2;
-          tx.value = cx - (cx - b.tx) * k + (e.focalX - b.fx);
-          ty.value = cy - (cy - b.ty) * k + (e.focalY - b.fy);
+          // 照片式缩放：以双指焦点为锚点，焦点处的内容点保持在该屏幕位置，
+          // 双指移动时画面跟随（与手机相册捏合缩放一致）
+          tx.value = e.focalX - (b.fx - b.tx) * k;
+          ty.value = e.focalY - (b.fy - b.ty) * k;
           clampTxTy();
         })
         .onEnd(() => {
@@ -665,7 +690,7 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
           const dist = Math.abs(e.translationX) + Math.abs(e.translationY);
           if (dist < TAP_DRAG_THRESHOLD) return;
           runOnJS(setDraggingDeviceId)(d.id);
-          const kx = (maxX - minX) / width;
+          const kx = (maxX - minX) / (width - X_PAD * 2);
           const ky = (maxY - minY) / (height - TOP_PAD * 2);
           const nx = Math.round((st.x0 + e.translationX * kx) / GRID) * GRID;
           const ny = Math.round((st.y0 + e.translationY * ky) / GRID) * GRID;
@@ -678,7 +703,7 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
           if (dist < TAP_DRAG_THRESHOLD) {
             runOnJS(handleTapCandidate)(d.id);
           } else {
-            const kx = (maxX - minX) / width;
+            const kx = (maxX - minX) / (width - X_PAD * 2);
             const ky = (maxY - minY) / (height - TOP_PAD * 2);
             const nx = Math.round((st.x0 + e.translationX * kx) / GRID) * GRID;
             const ny = Math.round((st.y0 + e.translationY * ky) / GRID) * GRID;
