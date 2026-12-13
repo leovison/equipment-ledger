@@ -140,8 +140,10 @@ export default function HomeScreen() {
   const togglePower = useCallback(
     (device: ElectricalDevice) => {
       if (!data) return;
+      const isSwitch = device.type === 'switch' || device.type === 'doubleSwitch' || device.type === 'tieSwitch';
       const wasOn = energized.get(device.id) === true;
-      const action = wasOn ? '停电' : '送电';
+      // 开关类设备操作语义为断开/合闸（按实际分合闸状态），其余为停电/送电
+      const action = isSwitch ? (device.switchedOn ? '断开' : '合闸') : wasOn ? '停电' : '送电';
       const { nextDevices, summary } = toggleDevicePower(device.id, data.devices);
       const nextData: AppData = { devices: nextDevices, updatedAt: new Date().toISOString() };
       setData(nextData);
@@ -170,6 +172,9 @@ export default function HomeScreen() {
   const handleDevicePress = useCallback(
     (device: ElectricalDevice) => {
       const isOn = energized.get(device.id) === true;
+      const isSwitch = device.type === 'switch' || device.type === 'doubleSwitch' || device.type === 'tieSwitch';
+      // 开关类设备单击即可操作：状态显示分/合闸，按钮为断开/合闸
+      const stateText = isSwitch ? (device.switchedOn ? '合闸' : '断开') : isOn ? '带电' : '失电';
       Alert.alert(
         `${device.code} · ${device.name}`,
         [
@@ -178,13 +183,13 @@ export default function HomeScreen() {
           `位置：${device.position ?? '—'}`,
           `柜号：${device.cabinetNo ?? '—'}`,
           `上游：${device.upstreamCodes.length > 0 ? device.upstreamCodes.map((u) => formatUpstreamRef(u)).join('、') : '无（电源）'}`,
-          `当前状态：${isOn ? '带电' : '失电'}`,
+          `当前状态：${stateText}`,
         ].join('\n'),
         [
           { text: '取消', style: 'cancel' },
           { text: '查看详情', onPress: () => router.push('/detail', { deviceId: device.id }) },
           {
-            text: isOn ? '停电' : '送电',
+            text: isSwitch ? (device.switchedOn ? '断开' : '合闸') : isOn ? '停电' : '送电',
             onPress: () => togglePower(device),
           },
         ],

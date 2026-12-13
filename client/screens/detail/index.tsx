@@ -75,7 +75,9 @@ export default function DetailScreen() {
   const togglePower = useCallback(() => {
     if (!data || !device) return;
     const wasOn = energized.get(device.id) === true;
-    const action = device.type === 'generator' ? (wasOn ? '停机' : '启动') : wasOn ? '停电' : '送电';
+    const isSwitch = device.type === 'switch' || device.type === 'doubleSwitch' || device.type === 'tieSwitch';
+    // 开关类设备操作语义为断开/合闸（按实际分合闸状态），发电机为启动/停机，其余为停电/送电
+    const action = device.type === 'generator' ? (wasOn ? '停机' : '启动') : isSwitch ? (device.switchedOn ? '断开' : '合闸') : wasOn ? '停电' : '送电';
     const { nextDevices, summary } = toggleDevicePower(device.id, data.devices);
     const nextData: AppData = { devices: nextDevices, updatedAt: new Date().toISOString() };
     setData(nextData);
@@ -146,7 +148,13 @@ export default function DetailScreen() {
             <Text style={styles.statusName}>{device.name}</Text>
           </View>
           <Text style={[styles.statusText, { color: isOn ? '#D32F2F' : '#1565C0' }]}>
-            {isOn ? '带电' : '失电'}
+            {device.type === 'switch' || device.type === 'doubleSwitch' || device.type === 'tieSwitch'
+              ? device.switchedOn
+                ? '合闸'
+                : '断开'
+              : isOn
+                ? '带电'
+                : '失电'}
           </Text>
         </View>
 

@@ -247,9 +247,9 @@ export default function EditScreen() {
         });
       }
     } else {
-      // 新设备布置在图形下方：y 取现有设备最大 y 之下（不遮挡已有图形），x 沿用上游设备 x（无上游用默认）
+      // 新设备默认布置在图形下方：y 取现有设备最大 y 之下（不遮挡已有图形，竖屏下方可见），
+      // x 按同类型数量在 8~92 均布取默认位置（不再沿用上游设备 x，避免位置不可预期/与上游同列重叠）
       const maxY = data.devices.reduce((m, d) => Math.max(m, d.y), 0);
-      const upDev = data.devices.find((d) => ups.some((u) => upstreamCodeOf(u) === d.code));
       const newDevice: ElectricalDevice = {
         id: `dev_${code}_${Date.now()}`,
         code,
@@ -262,7 +262,7 @@ export default function EditScreen() {
         disposal: form.disposal.trim() || undefined,
         remark: form.remark.trim() || undefined,
         switchedOn: true,
-        x: upDev ? upDev.x : defaultX(form.type, data.devices.filter((d) => d.voltageLevel === form.voltageLevel && d.type === form.type).length),
+        x: defaultX(form.type, data.devices.filter((d) => d.voltageLevel === form.voltageLevel && d.type === form.type).length),
         y: maxY + 18,
         orientation: form.type === 'switch' || form.type === 'doubleSwitch' || form.type === 'tieSwitch' ? form.orientation : undefined,
         tieConnections: form.type === 'tieSwitch' ? form.tieConnections.map((s) => s.trim()) : undefined,
@@ -777,10 +777,10 @@ function useFocusEffectShim(load: () => Promise<void>) {
 }
 
 function defaultX(type: DeviceType, siblingCount: number): number {
-  // 按该类型已有数量在 8~92 间均布，避免重叠
-  const n = siblingCount + 1;
-  if (n === 1) return 50;
-  return Math.round((8 + (siblingCount * 84) / (n - 1)) * 100) / 100;
+  // 新设备默认显示在图形下方：首个该类型设备居中（x=50），
+  // 后续按同类型数量以 10.5 步长在 8~92 间均布（8 个位置循环），避免与已有设备重叠
+  if (siblingCount === 0) return 50;
+  return Math.round((8 + ((siblingCount - 1) % 8) * 10.5) * 100) / 100;
 }
 
 function defaultY(type: DeviceType): number {

@@ -175,8 +175,10 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
     }
     const maxRowCount = Math.max(1, ...countByRow.values());
     const base = containerWidth > 0 ? containerWidth : Math.min(windowWidth - 32, 420);
-    // 横向留白：左右各 X_PAD，保证最右/最左设备图符完整（px(maxX)=width-X_PAD）
-    return Math.max(base + X_PAD * 2, ((base * (maxX - minX)) / 100) + X_PAD * 2, maxRowCount * SLOT_WIDTH + X_PAD * 2);
+    // 自适应画布（Visio 式）：图形超出边界时按范围自动增大；
+    // 图形集中在小范围时画布收缩到容器宽度（下限 base），px 归一化把图形放大映射填满画布、
+    // 左右各留 X_PAD 边距居中显示，避免画布出现大片空白（px(maxX)=width-X_PAD 保证图符完整）
+    return Math.max(base, ((base * (maxX - minX)) / 100) + X_PAD * 2, maxRowCount * SLOT_WIDTH + X_PAD * 2);
   }, [containerWidth, windowWidth, devices, minX, maxX]);
 
   // 画布自动扩展：高度按设备 y 实际范围（可超出 0-100）动态增长
@@ -641,10 +643,16 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
   const handleTapCandidate = useCallback(
     (id: string) => {
       const now = Date.now();
+      const d = devices.find((dev) => dev.id === id);
+      // 开关类设备（刀闸/双切/联络）：单击直接弹出断开/合闸操作，无需双击
+      if (d && (d.type === 'switch' || d.type === 'doubleSwitch' || d.type === 'tieSwitch')) {
+        lastTapRef.current = null;
+        onDevicePress(d);
+        return;
+      }
       const last = lastTapRef.current;
       if (last && last.id === id && now - last.time <= 350) {
         lastTapRef.current = null;
-        const d = devices.find((dev) => dev.id === id);
         if (d) onDevicePress(d);
       } else {
         lastTapRef.current = { id, time: now };
@@ -1079,11 +1087,11 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
                           {/* 叉形静触点 */}
                           <Line x1={x - 3.5} y1={y - 12.5} x2={x + 3.5} y2={y - 5.5} stroke={color} strokeWidth={2.2} />
                           <Line x1={x - 3.5} y1={y - 5.5} x2={x + 3.5} y2={y - 12.5} stroke={color} strokeWidth={2.2} />
-                          {/* 动臂：从下端导线顶部向上（合闸竖直接通，分闸向左上倾斜断开） */}
+                          {/* 动臂：从下端导线顶部向上（合闸竖直接通，分闸向左上倾斜断开，按实际分/合闸状态显示） */}
                           <Line
                             x1={x}
                             y1={y + 6}
-                            x2={on ? x : x - 6}
+                            x2={d.switchedOn ? x : x - 6}
                             y2={y - 7}
                             stroke={color}
                             strokeWidth={2.5}
@@ -1113,12 +1121,12 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
                               <Line x1={x - 3.5} y1={y - 8} x2={x + 3.5} y2={y - 8} stroke={color} strokeWidth={2.2} />
                               {/* 下横叉静触点 */}
                               <Line x1={x - 3.5} y1={y + 8} x2={x + 3.5} y2={y + 8} stroke={color} strokeWidth={2.2} />
-                              {/* 动臂：合闸=竖直接通，分闸=下端右偏断开 */}
+                              {/* 动臂：合闸=竖直接通，分闸=下端右偏断开（按实际分/合闸状态显示） */}
                               <Line
                                 x1={x}
                                 y1={y - 8}
-                                x2={on ? x : x + 6}
-                                y2={on ? y + 8 : y + 8}
+                                x2={d.switchedOn ? x : x + 6}
+                                y2={y + 8}
                                 stroke={color}
                                 strokeWidth={2.5}
                                 strokeLinecap="round"
@@ -1134,12 +1142,12 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
                               <Line x1={x - 8} y1={y - 3.5} x2={x - 8} y2={y + 3.5} stroke={color} strokeWidth={2.2} />
                               {/* 右竖叉静触点 */}
                               <Line x1={x + 8} y1={y - 3.5} x2={x + 8} y2={y + 3.5} stroke={color} strokeWidth={2.2} />
-                              {/* 动臂：合闸=水平接通，分闸=右端上翘断开 */}
+                              {/* 动臂：合闸=水平接通，分闸=右端上翘断开（按实际分/合闸状态显示） */}
                               <Line
                                 x1={x - 8}
                                 y1={y}
-                                x2={on ? x + 8 : x + 2}
-                                y2={on ? y : y - 9}
+                                x2={d.switchedOn ? x + 8 : x + 2}
+                                y2={d.switchedOn ? y : y - 9}
                                 stroke={color}
                                 strokeWidth={2.5}
                                 strokeLinecap="round"
@@ -1191,9 +1199,18 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
                           <Line x1={x + 9} y1={y - 16} x2={x + 9} y2={y - 7} stroke={color} strokeWidth={2.5} />
                           <Line x1={x + 5} y1={y - 7} x2={x + 13} y2={y - 7} stroke={color} strokeWidth={2.5} />
                           <Circle cx={x + 9} cy={y - 16} r={2.2} fill={color} />
-                          {/* V 形动臂：从底部公共端分叉指向触点1/触点2 */}
-                          <Line x1={x} y1={y + 5} x2={x - 9} y2={y - 5} stroke={color} strokeWidth={2.5} strokeLinecap="round" />
-                          <Line x1={x} y1={y + 5} x2={x + 9} y2={y - 5} stroke={color} strokeWidth={2.5} strokeLinecap="round" />
+                          {/* V 形动臂：合闸时从公共端分叉接触触点1/触点2；分闸时下移与静触点分离（按实际分/合闸状态显示） */}
+                          {d.switchedOn ? (
+                            <>
+                              <Line x1={x} y1={y + 5} x2={x - 9} y2={y - 5} stroke={color} strokeWidth={2.5} strokeLinecap="round" />
+                              <Line x1={x} y1={y + 5} x2={x + 9} y2={y - 5} stroke={color} strokeWidth={2.5} strokeLinecap="round" />
+                            </>
+                          ) : (
+                            <>
+                              <Line x1={x} y1={y + 9} x2={x - 5} y2={y + 3} stroke={color} strokeWidth={2.5} strokeLinecap="round" />
+                              <Line x1={x} y1={y + 9} x2={x + 5} y2={y + 3} stroke={color} strokeWidth={2.5} strokeLinecap="round" />
+                            </>
+                          )}
                           {/* 底部公共端基座 + 触点3 引线（下游/上游接线端） */}
                           <Rect x={x - 3.5} y={y + 2} width={7} height={6} rx={1.5} fill={color} />
                           <Line x1={x} y1={y + 8} x2={x} y2={y + 16} stroke={color} strokeWidth={2.5} />
