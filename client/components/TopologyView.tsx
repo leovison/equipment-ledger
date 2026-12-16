@@ -186,11 +186,15 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
     return Math.max(CANVAS_HEIGHT, TOP_PAD * 2 + ((maxY - minY) / 100) * 900 + 70);
   }, [devices, minY, maxY]);
 
+  // 除零保护：全部设备坐标相同（如单台设备）时 span 为 0，避免 px/py 产生 NaN 导致 SVG 崩溃
+  const spanX = useMemo(() => Math.max(1e-6, maxX - minX), [maxX, minX]);
+  const spanY = useMemo(() => Math.max(1e-6, maxY - minY), [maxY, minY]);
+
   const px = useCallback(
-    (v: number) => X_PAD + ((v - minX) / (maxX - minX)) * (width - X_PAD * 2),
-    [width, minX, maxX],
+    (v: number) => X_PAD + ((v - minX) / spanX) * (width - X_PAD * 2),
+    [width, minX, spanX],
   );
-  const py = useCallback((v: number) => TOP_PAD + ((v - minY) / (maxY - minY)) * (height - TOP_PAD * 2), [height, minY, maxY]);
+  const py = useCallback((v: number) => TOP_PAD + ((v - minY) / spanY) * (height - TOP_PAD * 2), [height, minY, spanY]);
 
   const edges = useMemo(() => {
     const byCode = new Map<string, ElectricalDevice>();

@@ -299,10 +299,14 @@ function computeDepths(devices: ElectricalDevice[]): Map<string, number> {
  */
 export function autoLayout(devices: ElectricalDevice[]): ElectricalDevice[] {
   const result: ElectricalDevice[] = [];
+  const placedIds = new Set<string>();
   // 手动布局设备：用户长按拖动后保留坐标，不参与自动布局（避免每次重排覆盖手动位置）
   const manual = devices.filter((d) => d.layoutManual);
   const auto = devices.filter((d) => !d.layoutManual);
-  for (const d of manual) result.push(d);
+  for (const d of manual) {
+    result.push(d);
+    placedIds.add(d.id);
+  }
   const levels: VoltageLevel[] = ['10kV', '400V', '220kV', '220V', '48V'];
   for (const level of levels) {
     const levelDevices = auto.filter((d) => d.voltageLevel === level);
@@ -347,6 +351,7 @@ export function autoLayout(devices: ElectricalDevice[]): ElectricalDevice[] {
       items.forEach((it, i) => {
         const x = X_MIN + i * stepX;
         placedX.set(it.d.code, round2(x));
+        placedIds.add(it.d.id);
         result.push({
           ...it.d,
           x: round2(x),
@@ -355,9 +360,9 @@ export function autoLayout(devices: ElectricalDevice[]): ElectricalDevice[] {
       });
     }
   }
-  // 保留未匹配分组的设备（兜底）
+  // 保留未匹配分组的设备（兜底，Set 判重避免大台账下 O(N²) 卡顿）
   for (const d of devices) {
-    if (!result.some((r) => r.id === d.id)) result.push(d);
+    if (!placedIds.has(d.id)) result.push(d);
   }
   return result;
 }

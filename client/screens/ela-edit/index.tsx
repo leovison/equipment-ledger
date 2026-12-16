@@ -22,8 +22,15 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect } from 'expo-router';
 import { Screen } from '../../components/Screen';
 import { useSafeRouter, useSafeSearchParams } from '../../hooks/useSafeRouter';
-import { loadAppData, saveAppData } from '../../lib/electrical/storage';
-import { createEquipment, updateEquipment, deleteEquipment } from '../../utils/database';
+import { loadAppData, loadElaMeta, saveElaMeta } from '../../lib/electrical/storage';
+import {
+  createEquipment,
+  updateEquipment,
+  deleteEquipment,
+  getEquipmentByCode,
+  queryEquipment,
+  type Equipment,
+} from '../../utils/database';
 import { sortByCabinet, canDeleteDevice, computeEnergized } from '../../lib/electrical/topology';
 import {
   DEVICE_TYPE_NAMES,
@@ -110,6 +117,12 @@ export default function EditScreen() {
   const [pickerIndex, setPickerIndex] = useState(0);
   const [pickerQuery, setPickerQuery] = useState('');
   const [pickerTarget, setPickerTarget] = useState<'upstream' | 'tie'>('upstream');
+  /** 台账选择弹窗（新增时从 EQL 台账查找并选择编码） */
+  const [eqlPickerVisible, setEqlPickerVisible] = useState(false);
+  const [eqlPickerQuery, setEqlPickerQuery] = useState('');
+  const [eqlCandidates, setEqlCandidates] = useState<Equipment[]>([]);
+  /** 编码是否锁定（从台账带出后不可修改；编辑已有设备也锁定） */
+  const [codeLocked, setCodeLocked] = useState(false);
 
   const load = useCallback(async () => {
     const d = await loadAppData();
@@ -133,6 +146,7 @@ export default function EditScreen() {
       const t = setTimeout(() => {
         setEditingId(null);
         setForm(emptyForm(level));
+        setCodeLocked(false);
         setModalVisible(true);
         router.setParams({ add: undefined });
       }, 350);
@@ -146,6 +160,7 @@ export default function EditScreen() {
       autoOpenedRef.current = true;
       setEditingId(target.id);
       setForm(formFromDevice(target));
+      setCodeLocked(true);
       setModalVisible(true);
       router.setParams({ deviceId: undefined });
     }
@@ -170,6 +185,7 @@ export default function EditScreen() {
   const openAdd = useCallback(() => {
     setEditingId(null);
     setForm(emptyForm(level));
+    setCodeLocked(false);
     setModalVisible(true);
   }, [level]);
 
@@ -177,6 +193,7 @@ export default function EditScreen() {
     (device: ElectricalDevice) => {
       setEditingId(device.id);
       setForm(formFromDevice(device));
+      setCodeLocked(true);
       setModalVisible(true);
     },
     [],
@@ -185,13 +202,6 @@ export default function EditScreen() {
   const validateForm = useCallback((): string | null => {
     if (!form.code.trim()) return '请填写设备编码';
     if (!form.name.trim()) return '请填写设备名称';
-    if (!data) return null;
-    const dup = data.devices.some(
-      (d) =>
-        d.code.trim().toLowerCase() === form.code.trim().toLowerCase() &&
-        d.id !== editingId,
-    );
-    if (dup) return `编码 "${form.code.trim()}" 已存在，请更换`;
     // 上游编码校验：不能引用自身
     const ups = form.upstreamCodes
       .map((s) => s.trim())
@@ -200,9 +210,9 @@ export default function EditScreen() {
       return '上游编码不能包含设备自身';
     }
     return null;
-  }, [data, editingId, form]);
+  }, [form]);
 
-  const handleSave = useCallback(() => {
+  const handleSave = useCallback(async () => {
     if (!data) return;
     const err = validateForm();
     if (err) {
@@ -214,82 +224,70 @@ export default function EditScreen() {
       .filter(Boolean);
     const code = form.code.trim();
     const isEditing = editingId !== null;
-    let nextDevices: ElectricalDevice[];
-    if (isEditing) {
-      const old = data.devices.find((d) => d.id === editingId);
-      nextDevices = data.devices.map((d) => {
-        if (d.id !== editingId) return d;
-        return {
-          ...d,
+    const name = form.name.trim();
+    const bodyLocation = form.position.trim();
+    const remark = form.remark.trim();
+    // 上游供电设备信息写入编码对应设备的供电位置（多个电源逐行书写）
+    const powerText = ups.join('\n');
+    try {
+      let eqlId: number;
+      if (isEditing) {
+        await updateEquipment(Number(editingId), {
           code,
-          name: form.name.trim(),
-          type: form.type,
-          voltageLevel: form.voltageLevel,
-          upstreamCodes: ups,
-          cabinetNo: form.cabinetNo.trim() || undefined,
-          position: form.position.trim() || undefined,
-          disposal: form.disposal.trim() || undefined,
-          remark: form.remark.trim() || undefined,
-          orientation: form.type === 'switch' || form.type === 'doubleSwitch' || form.type === 'tieSwitch' ? form.orientation : undefined,
-          tieConnections: form.type === 'tieSwitch' ? form.tieConnections.map((s) => s.trim()) : undefined,
-        } as ElectricalDevice;
-      });
-      // 若编码被修改，更新所有下游设备的 upstreamCodes 引用
-      if (old && old.code !== code) {
-        nextDevices = nextDevices.map((d) => {
-          if (d.id === editingId) return d;
-          return {
-            ...d,
-            upstreamCodes: d.upstreamCodes.map((u) => {
-              const ref = splitUpstreamRef(u);
-              return ref.code === old.code ? code + (ref.port ? `#${ref.port}` : '') : u;
-            }),
-          };
+          name,
+          body_location: bodyLocation,
+          remark,
+          power_location: powerText,
         });
+        eqlId = Number(editingId);
+      } else {
+        // 新增：编码已在 EQL 台账中则关联该设备（补充电气属性），否则创建新台账记录
+        const existing = await getEquipmentByCode(code);
+        if (existing) {
+          await updateEquipment(existing.id, {
+            code,
+            name,
+            body_location: bodyLocation,
+            remark,
+            power_location: powerText,
+          });
+          eqlId = existing.id;
+        } else {
+          const created = await createEquipment({
+            code,
+            name,
+            body_location: bodyLocation,
+            remark,
+            power_location: powerText,
+          });
+          eqlId = created.id;
+        }
       }
-    } else {
-      // 新设备默认布置在图形下方：y 取现有设备最大 y 之下（不遮挡已有图形，竖屏下方可见），
-      // x 按同类型数量在 8~92 均布取默认位置（不再沿用上游设备 x，避免位置不可预期/与上游同列重叠）
-      const maxY = data.devices.reduce((m, d) => Math.max(m, d.y), 0);
-      const newDevice: ElectricalDevice = {
-        id: `dev_${code}_${Date.now()}`,
-        code,
-        name: form.name.trim(),
+      // 保存电气扩展属性（meta）：编辑保留原有坐标/投运/手动布局，新增关联时保留已有扩展属性
+      const meta = await loadElaMeta();
+      const prevMeta = meta[String(eqlId)];
+      const prevDevice = isEditing ? data.devices.find((d) => d.id === editingId) : undefined;
+      meta[String(eqlId)] = {
         type: form.type,
         voltageLevel: form.voltageLevel,
-        upstreamCodes: ups,
         cabinetNo: form.cabinetNo.trim() || undefined,
-        position: form.position.trim() || undefined,
-        disposal: form.disposal.trim() || undefined,
-        remark: form.remark.trim() || undefined,
-        switchedOn: true,
-        x: defaultX(form.type, data.devices.filter((d) => d.voltageLevel === form.voltageLevel && d.type === form.type).length),
-        y: maxY + 18,
+        upstreamCodes: ups,
+        switchedOn: prevDevice?.switchedOn ?? prevMeta?.switchedOn ?? true,
+        x: prevDevice?.x ?? prevMeta?.x ?? defaultX(form.type, data.devices.filter((d) => d.voltageLevel === form.voltageLevel && d.type === form.type).length),
+        y: prevDevice?.y ?? prevMeta?.y ?? (data.devices.reduce((m, d) => Math.max(m, d.y), 0) + 18),
+        layoutManual: prevDevice?.layoutManual ?? prevMeta?.layoutManual ?? false,
         orientation: form.type === 'switch' || form.type === 'doubleSwitch' || form.type === 'tieSwitch' ? form.orientation : undefined,
         tieConnections: form.type === 'tieSwitch' ? form.tieConnections.map((s) => s.trim()) : undefined,
+        disposal: form.disposal.trim() || undefined,
       };
-      nextDevices = [...data.devices, newDevice];
+      await saveElaMeta(meta);
+      setModalVisible(false);
+      await load();
+      Alert.alert('已保存', isEditing ? `设备 "${code}" 修改已保存。` : `设备 "${code}" 已新增。`);
+    } catch (e) {
+      Alert.alert('保存失败', e instanceof Error ? e.message : '未知错误');
     }
-    const nextData: AppData = { devices: nextDevices, updatedAt: new Date().toISOString() };
-    Alert.alert(
-      isEditing ? '确认修改' : '确认新增',
-      isEditing
-        ? `将保存对设备 "${code}" 的以下修改：\n名称：${form.name.trim()}\n类型：${DEVICE_TYPE_NAMES[form.type]}\n电压等级：${form.voltageLevel}\n上游：${ups.length > 0 ? ups.map((u) => formatUpstreamRef(u)).join('、') : '无（电源）'}\n柜号：${form.cabinetNo.trim() || '—'}\n位置：${form.position.trim() || '—'}\n处置措施：${form.disposal.trim() || '—'}\n备注：${form.remark.trim() || '—'}`
-        : `将新增设备：\n编码：${code}\n名称：${form.name.trim()}\n类型：${DEVICE_TYPE_NAMES[form.type]}\n电压等级：${form.voltageLevel}\n上游：${ups.length > 0 ? ups.map((u) => formatUpstreamRef(u)).join('、') : '无（电源）'}\n处置措施：${form.disposal.trim() || '—'}\n备注：${form.remark.trim() || '—'}`,
-      [
-        { text: '取消', style: 'cancel' },
-        {
-          text: '确认',
-          onPress: async () => {
-            setData(nextData);
-            setModalVisible(false);
-            await saveAppData(nextData);
-            Alert.alert('已保存', isEditing ? `设备 "${code}" 修改已保存。` : `设备 "${code}" 已新增。`);
-          },
-        },
-      ],
-    );
-  }, [data, form, editingId, validateForm]);
+  }, [data, form, editingId, validateForm, load]);
 
   const handleDelete = useCallback(
     (device: ElectricalDevice) => {
@@ -313,17 +311,22 @@ export default function EditScreen() {
             text: '删除',
             style: 'destructive',
             onPress: async () => {
-              const nextDevices = data.devices.filter((d) => d.id !== device.id);
-              const nextData: AppData = { devices: nextDevices, updatedAt: new Date().toISOString() };
-              setData(nextData);
-              await saveAppData(nextData);
-              Alert.alert('已删除', `设备 "${device.code}" 已删除。`);
+              try {
+                await deleteEquipment(Number(device.id));
+                const meta = await loadElaMeta();
+                delete meta[String(device.id)];
+                await saveElaMeta(meta);
+                await load();
+                Alert.alert('已删除', `设备 "${device.code}" 已删除。`);
+              } catch (e) {
+                Alert.alert('删除失败', e instanceof Error ? e.message : '未知错误');
+              }
             },
           },
         ],
       );
     },
-    [data],
+    [data, load],
   );
 
   const setFormField = useCallback(<K extends keyof FormState>(key: K, value: FormState[K]) => {
@@ -363,6 +366,43 @@ export default function EditScreen() {
     setPickerVisible(true);
   }, []);
 
+  /** 打开台账选择弹窗（新增时从 EQL 台账查找并选择编码） */
+  const openEqlPicker = useCallback(() => {
+    setEqlPickerQuery('');
+    setEqlPickerVisible(true);
+  }, []);
+
+  /** 从台账选择设备：自动带出名称/柜号/位置（柜号与位置均取本体位置），编码锁定不可修改 */
+  const selectFromEql = useCallback((row: Equipment) => {
+    setForm((prev) => ({
+      ...prev,
+      code: row.code,
+      name: row.name || row.code,
+      cabinetNo: row.body_location || '',
+      position: row.body_location || '',
+    }));
+    setCodeLocked(true);
+    setEqlPickerVisible(false);
+  }, []);
+
+  /** 台账候选：直接查询 EQL 设备台账（关键词支持通配符，匹配编码/名称/位置/备注） */
+  useEffect(() => {
+    if (!eqlPickerVisible) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const q = eqlPickerQuery.trim();
+        const rows = q ? await queryEquipment({ keyword: q }) : await queryEquipment();
+        if (!cancelled) setEqlCandidates(rows.slice(0, 200));
+      } catch {
+        if (!cancelled) setEqlCandidates([]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [eqlPickerVisible, eqlPickerQuery]);
+
   /** 更新联络开关指定连接设备输入行 */
   const updateTieConn = useCallback((index: number, value: string) => {
     setForm((prev) => {
@@ -372,7 +412,7 @@ export default function EditScreen() {
     });
   }, []);
 
-  /** 上游候选设备：全部现有设备（排除自身），按编码/名称模糊搜索 */
+  /** 上游候选设备：EQL 台账设备（data 来自 EQL + 电气扩展合并），按编码/名称/柜号/位置模糊搜索 */
   const pickerCandidates = useMemo(() => {
     if (!data) return [];
     const q = pickerQuery.trim().toLowerCase();
@@ -381,7 +421,12 @@ export default function EditScreen() {
       .filter((d) => {
         if (self && d.code.toLowerCase() === self) return false;
         if (!q) return true;
-        return d.code.toLowerCase().includes(q) || d.name.toLowerCase().includes(q);
+        return (
+          d.code.toLowerCase().includes(q) ||
+          d.name.toLowerCase().includes(q) ||
+          (d.cabinetNo ?? '').toLowerCase().includes(q) ||
+          (d.position ?? '').toLowerCase().includes(q)
+        );
       })
       .sort((a, b) => a.code.localeCompare(b.code, 'zh-Hans-CN'));
   }, [data, pickerQuery, form.code]);
@@ -475,17 +520,28 @@ export default function EditScreen() {
       >
         <KeyboardAvoidingView style={styles.modalRoot} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
           <View style={styles.modalCard}>
-            <ScrollView style={styles.modalScroll} contentContainerStyle={styles.modalScrollContent} keyboardShouldPersistTaps="handled">
+            <ScrollView style={styles.modalScroll} contentContainerStyle={styles.modalScrollContent} keyboardShouldPersistTaps="always">
             <Text style={styles.modalTitle}>{editingId ? `修改设备 ${form.code}` : '新增设备'}</Text>
 
-            <Text style={styles.label}>编码 *</Text>
-            <TextInput
-              style={styles.input}
-              value={form.code}
-              onChangeText={(v) => setFormField('code', v)}
-              placeholder="如 108BA / M3 / 编码3"
-              placeholderTextColor="#9FB3C8"
-            />
+            <Text style={styles.label}>编码 *{codeLocked ? '（已锁定，来自台账）' : ''}</Text>
+            <View style={styles.upstreamRow}>
+              <TextInput
+                style={[styles.input, styles.upstreamInput, codeLocked && styles.inputLocked]}
+                value={form.code}
+                onChangeText={(v) => setFormField('code', v)}
+                editable={!codeLocked}
+                placeholder="如 108BA / M3 / 编码3"
+                placeholderTextColor="#9FB3C8"
+              />
+              {!editingId ? (
+                <Pressable style={styles.upstreamPickBtn} onPress={openEqlPicker}>
+                  <Text style={styles.upstreamPickText}>台账选择</Text>
+                </Pressable>
+              ) : null}
+            </View>
+            {!editingId ? (
+              <Text style={styles.labelHint}>「台账选择」从 EQL 设备台账查找并选择编码，自动带出名称 / 柜号 / 位置（取本体位置），编码锁定、其余可改；也可直接输入新编码新建台账记录</Text>
+            ) : null}
 
             <Text style={styles.label}>名称 *</Text>
             <TextInput
@@ -679,11 +735,11 @@ export default function EditScreen() {
               style={[styles.input, styles.pickerSearch]}
               value={pickerQuery}
               onChangeText={setPickerQuery}
-              placeholder="搜索编码 / 名称"
+              placeholder="搜索编码 / 名称 / 位置"
               placeholderTextColor="#9FB3C8"
               autoFocus
             />
-            <ScrollView style={styles.pickerList} keyboardShouldPersistTaps="handled">
+            <ScrollView style={styles.pickerList} keyboardShouldPersistTaps="always">
               {pickerCandidates.length === 0 ? (
                 <Text style={styles.pickerEmpty}>无匹配设备{form.code ? '（或该设备是自身）' : ''}</Text>
               ) : (
@@ -752,10 +808,60 @@ export default function EditScreen() {
                     <View style={styles.pickerItemMain}>
                       <Text style={styles.pickerItemCode}>{d.code}</Text>
                       <Text style={styles.pickerItemName} numberOfLines={1}>{d.name}</Text>
+                      <Text style={styles.pickerItemPos} numberOfLines={1}>
+                        {d.position ? `位置：${d.position}` : d.cabinetNo ? `柜号：${d.cabinetNo}` : ''}
+                      </Text>
                     </View>
                     <View style={styles.pickerItemMeta}>
                       <Text style={styles.pickerItemType}>{DEVICE_TYPE_NAMES[d.type]}</Text>
                       <Text style={styles.pickerItemLevel}>{d.voltageLevel}</Text>
+                    </View>
+                  </Pressable>
+                ))
+              )}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      {/* 台账选择弹窗：新增时从 EQL 设备台账查找并选择编码 */}
+      <Modal
+        visible={eqlPickerVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setEqlPickerVisible(false)}
+      >
+        <View style={styles.pickerRoot}>
+          <View style={styles.pickerCard}>
+            <View style={styles.pickerHeader}>
+              <Text style={styles.pickerTitle}>从设备台账选择</Text>
+              <Pressable onPress={() => setEqlPickerVisible(false)} hitSlop={8}>
+                <Text style={styles.pickerClose}>✕</Text>
+              </Pressable>
+            </View>
+            <TextInput
+              style={[styles.input, styles.pickerSearch]}
+              value={eqlPickerQuery}
+              onChangeText={setEqlPickerQuery}
+              placeholder="搜索编码 / 名称 / 位置"
+              placeholderTextColor="#9FB3C8"
+              autoFocus
+            />
+            <ScrollView style={styles.pickerList} keyboardShouldPersistTaps="always">
+              {eqlCandidates.length === 0 ? (
+                <Text style={styles.pickerEmpty}>无匹配设备</Text>
+              ) : (
+                eqlCandidates.map((r) => (
+                  <Pressable key={r.id} style={styles.pickerItem} onPress={() => selectFromEql(r)}>
+                    <View style={styles.pickerItemMain}>
+                      <Text style={styles.pickerItemCode}>{r.code}</Text>
+                      <Text style={styles.pickerItemName} numberOfLines={1}>{r.name || '未命名设备'}</Text>
+                      <Text style={styles.pickerItemPos} numberOfLines={1}>
+                        {r.body_location?.trim() ? `位置：${r.body_location.trim()}` : r.remark?.trim() ? `备注：${r.remark.trim()}` : '（无位置信息）'}
+                      </Text>
+                    </View>
+                    <View style={styles.pickerItemMeta}>
+                      <Text style={styles.pickerItemType}>{r.level?.trim() || '—'}</Text>
                     </View>
                   </Pressable>
                 ))
@@ -1015,4 +1121,6 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   pickerItemLevel: { fontSize: 11, color: '#829AB1' },
+  pickerItemPos: { fontSize: 11, color: '#829AB1', marginTop: 2 },
+  inputLocked: { backgroundColor: '#EDF1F5', color: '#829AB1' },
 });

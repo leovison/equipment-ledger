@@ -181,6 +181,14 @@ export default function HomePage() {
   // 编码首位数字标签（固定 0/1/2/9，对应核电设备编码体系）
   const CODE_TABS = ['0', '1', '2', '9'] as const;
 
+  // 默认视图只显示最近一个月内修改过的设备（其余仅在搜索/筛选后显示）
+  const RECENT_DAYS = 30;
+  const recentCutoffStr = useMemo(() => {
+    const d = new Date(Date.now() - RECENT_DAYS * 24 * 3600 * 1000);
+    const p = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+  }, []);
+
   const load = useCallback(async () => {
     const list = await queryEquipment();
     setItems(list);
@@ -195,18 +203,26 @@ export default function HomePage() {
 
   const filtered = useMemo(() => {
     const kw = keyword.trim();
+    // 有搜索词或编码筛选时视为查询模式：显示全部匹配条目（不受时间限制）
+    const isSearching = Boolean(kw) || Boolean(codeFilter);
     return items.filter((item) => {
       if (codeFilter) {
         const first = item.code?.trim().charAt(0) ?? '';
         if (first !== codeFilter) return false;
       }
-      if (!kw) return true;
+      if (!kw) {
+        // 默认视图：仅显示最近一个月内修改过的设备
+        if (!isSearching) {
+          if (!item.updated_at || item.updated_at < recentCutoffStr) return false;
+        }
+        return true;
+      }
       return matchesKeyword(
         [item.code, item.name, item.remark, item.body_location, item.operator_location, item.power_location, item.gas_location],
         kw,
       );
     });
-  }, [items, keyword, codeFilter]);
+  }, [items, keyword, codeFilter, recentCutoffStr]);
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -336,7 +352,11 @@ export default function HomePage() {
           </View>
         ) : null}
         <Text className="text-muted text-xs">
-          {loading ? '加载中…' : `共 ${filtered.length} 条记录`}
+          {loading
+            ? '加载中…'
+            : keyword || codeFilter
+              ? `共 ${filtered.length} 条记录`
+              : `最近${RECENT_DAYS}天修改 ${filtered.length} 条 · 台账共 ${items.length} 条`}
         </Text>
       </View>
 
@@ -357,12 +377,12 @@ export default function HomePage() {
           <View className="items-center py-20 px-8">
             <Ionicons name="albums-outline" size={56} color="#C3CBD9" />
             <Text className="text-foreground font-medium mt-4 text-base">
-              {keyword || codeFilter ? '没有匹配的记录' : '暂无设备数据'}
+              {keyword || codeFilter ? '没有匹配的记录' : '最近30天暂无修改记录'}
             </Text>
             <Text className="text-muted text-sm mt-1 text-center">
               {keyword || codeFilter
                 ? '请调整搜索关键词或筛选条件'
-                : '点击右上角 + 新增，或导入设备清单'}
+                : '搜索编码 / 名称 / 位置，或选择编码筛选，可查看全部台账设备'}
             </Text>
             {!keyword && !codeFilter ? (
               <View className="flex-row gap-3 mt-5">
