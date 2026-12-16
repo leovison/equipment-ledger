@@ -33,6 +33,13 @@ export default function TabsLayout() {
           tabBarIcon: ({ color, size }) => <Ionicons name="pulse-outline" size={size} color={color} />,
         }}
       />
+      <Tabs.Screen
+        name="ela"
+        options={{
+          title: 'ELA',
+          tabBarIcon: ({ color, size }) => <Ionicons name="flash-outline" size={size} color={color} />,
+        }}
+      />
     </Tabs>
   );
 }

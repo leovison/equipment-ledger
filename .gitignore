@@ -16,5 +16,8 @@ node-compile-cache/
 node_modules
 *.apk
 
+*.jks
+client/keystore.jks
+
 .env
 client/android/

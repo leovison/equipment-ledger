@@ -28,6 +28,11 @@ export default function RootLayout() {
         <Stack.Screen name="import" options={{ title: "导入清单" }} />
         <Stack.Screen name="scan" options={{ title: "扫码录入" }} />
         <Stack.Screen name="attachment" options={{ title: "附件查看" }} />
+        <Stack.Screen name="ela-manage" options={{ title: "ELA 管理" }} />
+        <Stack.Screen name="ela-detail" options={{ title: "设备详情" }} />
+        <Stack.Screen name="ela-edit" options={{ title: "设备编辑" }} />
+        <Stack.Screen name="ela-loss-list" options={{ title: "失电处置" }} />
+        <Stack.Screen name="ela-import-data" options={{ title: "导入清单" }} />
       </Stack>
       <Toast />
     </Provider>
