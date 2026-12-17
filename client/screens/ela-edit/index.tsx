@@ -605,7 +605,7 @@ export default function EditScreen() {
               ) : null}
             </View>
             {!editingId ? (
-              <Text style={styles.labelHint}>「选择」从 EQL 设备台账查找并选择编码，自动带出名称 / 柜号 / 位置（取本体位置），编码锁定、其余可改；也可直接输入新编码新建台账记录</Text>
+              <Text style={styles.labelHint}>「选择」从 EQL 查找并选择编码，自动带出名称 / 柜号 / 位置（取本体位置），编码锁定、其余可改；也可直接输入新编码新建台账记录</Text>
             ) : null}
 
             <Text style={styles.label}>名称 *</Text>
@@ -934,7 +934,7 @@ export default function EditScreen() {
           <View style={[styles.pickerRoot, kbHeight > 0 && { paddingBottom: kbHeight }]}>
           <View style={styles.pickerCard}>
             <View style={styles.pickerHeader}>
-              <Text style={styles.pickerTitle}>从EQL设备台账选择</Text>
+              <Text style={styles.pickerTitle}>从EQL选择</Text>
               <Pressable
                 onPress={() => {
                   Keyboard.dismiss();
