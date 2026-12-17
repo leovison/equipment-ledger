@@ -518,7 +518,7 @@ export default function EditScreen() {
         animationType="slide"
         onRequestClose={() => setModalVisible(false)}
       >
-        <KeyboardAvoidingView style={styles.modalRoot} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <KeyboardAvoidingView style={styles.modalRoot} behavior="padding">
           <View style={styles.modalCard}>
             <ScrollView style={styles.modalScroll} contentContainerStyle={styles.modalScrollContent} keyboardShouldPersistTaps="always">
             <Text style={styles.modalTitle}>{editingId ? `修改设备 ${form.code}` : '新增设备'}</Text>
@@ -535,12 +535,12 @@ export default function EditScreen() {
               />
               {!editingId ? (
                 <Pressable style={styles.upstreamPickBtn} onPress={openEqlPicker}>
-                  <Text style={styles.upstreamPickText}>台账选择</Text>
+                  <Text style={styles.upstreamPickText}>选择</Text>
                 </Pressable>
               ) : null}
             </View>
             {!editingId ? (
-              <Text style={styles.labelHint}>「台账选择」从 EQL 设备台账查找并选择编码，自动带出名称 / 柜号 / 位置（取本体位置），编码锁定、其余可改；也可直接输入新编码新建台账记录</Text>
+              <Text style={styles.labelHint}>「选择」从 EQL 设备台账查找并选择编码，自动带出名称 / 柜号 / 位置（取本体位置），编码锁定、其余可改；也可直接输入新编码新建台账记录</Text>
             ) : null}
 
             <Text style={styles.label}>名称 *</Text>
@@ -721,7 +721,7 @@ export default function EditScreen() {
         animationType="fade"
         onRequestClose={() => setPickerVisible(false)}
       >
-        <View style={styles.pickerRoot}>
+        <KeyboardAvoidingView style={styles.pickerRoot} behavior="padding">
           <View style={styles.pickerCard}>
             <View style={styles.pickerHeader}>
               <Text style={styles.pickerTitle}>
@@ -821,7 +821,7 @@ export default function EditScreen() {
               )}
             </ScrollView>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* 台账选择弹窗：新增时从 EQL 设备台账查找并选择编码 */}
@@ -831,7 +831,7 @@ export default function EditScreen() {
         animationType="fade"
         onRequestClose={() => setEqlPickerVisible(false)}
       >
-        <View style={styles.pickerRoot}>
+        <KeyboardAvoidingView style={styles.pickerRoot} behavior="padding">
           <View style={styles.pickerCard}>
             <View style={styles.pickerHeader}>
               <Text style={styles.pickerTitle}>从设备台账选择</Text>
@@ -868,7 +868,7 @@ export default function EditScreen() {
               )}
             </ScrollView>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
     </Screen>
   );
