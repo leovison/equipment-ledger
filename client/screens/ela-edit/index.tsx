@@ -14,7 +14,7 @@ import {
   ScrollView,
   TextInput,
   Alert,
-  Modal,
+  BackHandler,
   KeyboardAvoidingView,
   Platform,
 } from 'react-native';
@@ -166,6 +166,26 @@ export default function EditScreen() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [params.add, params.deviceId, data]);
+
+  // Android 返回键：优先关闭当前打开的弹窗（弹窗改为页面内 overlay 后替代原 Modal onRequestClose）
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (eqlPickerVisible) {
+        setEqlPickerVisible(false);
+        return true;
+      }
+      if (pickerVisible) {
+        setPickerVisible(false);
+        return true;
+      }
+      if (modalVisible) {
+        setModalVisible(false);
+        return true;
+      }
+      return false;
+    });
+    return () => sub.remove();
+  }, [modalVisible, pickerVisible, eqlPickerVisible]);
 
   const levelDevices = useMemo(() => {
     if (!data) return [];
@@ -511,14 +531,11 @@ export default function EditScreen() {
         </ScrollView>
       </KeyboardAvoidingView>
 
-      {/* 新增/编辑弹窗 */}
-      <Modal
-        visible={modalVisible}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setModalVisible(false)}
-      >
-        <KeyboardAvoidingView style={styles.modalRoot} behavior="padding">
+      {/* 新增/编辑弹窗（页面内 overlay，绕开 RN 原生 Modal 在 Android 上的触摸响应问题） */}
+      {modalVisible && (
+        <View style={styles.modalOverlay}>
+          <Pressable style={styles.overlayBackdrop} onPress={() => setModalVisible(false)} />
+          <KeyboardAvoidingView style={styles.modalRoot} behavior="padding">
           <View style={styles.modalCard}>
             <ScrollView style={styles.modalScroll} contentContainerStyle={styles.modalScrollContent} keyboardShouldPersistTaps="always">
             <Text style={styles.modalTitle}>{editingId ? `修改设备 ${form.code}` : '新增设备'}</Text>
@@ -711,17 +728,15 @@ export default function EditScreen() {
             </View>
             </ScrollView>
           </View>
-        </KeyboardAvoidingView>
-      </Modal>
+          </KeyboardAvoidingView>
+        </View>
+      )}
 
-      {/* 上游设备选择弹窗：搜索现有设备，点击选择填入上游 */}
-      <Modal
-        visible={pickerVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setPickerVisible(false)}
-      >
-        <KeyboardAvoidingView style={styles.pickerRoot} behavior="padding">
+      {/* 上游设备选择弹窗（页面内 overlay）：搜索现有设备，点击选择填入上游 */}
+      {pickerVisible && (
+        <View style={styles.pickerOverlay}>
+          <Pressable style={styles.overlayBackdrop} onPress={() => setPickerVisible(false)} />
+          <KeyboardAvoidingView style={styles.pickerRoot} behavior="padding">
           <View style={styles.pickerCard}>
             <View style={styles.pickerHeader}>
               <Text style={styles.pickerTitle}>
@@ -821,17 +836,15 @@ export default function EditScreen() {
               )}
             </ScrollView>
           </View>
-        </KeyboardAvoidingView>
-      </Modal>
+          </KeyboardAvoidingView>
+        </View>
+      )}
 
-      {/* 台账选择弹窗：新增时从 EQL 设备台账查找并选择编码 */}
-      <Modal
-        visible={eqlPickerVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setEqlPickerVisible(false)}
-      >
-        <KeyboardAvoidingView style={styles.pickerRoot} behavior="padding">
+      {/* 台账选择弹窗（页面内 overlay）：新增时从 EQL 设备台账查找并选择编码 */}
+      {eqlPickerVisible && (
+        <View style={styles.pickerOverlay}>
+          <Pressable style={styles.overlayBackdrop} onPress={() => setEqlPickerVisible(false)} />
+          <KeyboardAvoidingView style={styles.pickerRoot} behavior="padding">
           <View style={styles.pickerCard}>
             <View style={styles.pickerHeader}>
               <Text style={styles.pickerTitle}>从设备台账选择</Text>
@@ -868,8 +881,9 @@ export default function EditScreen() {
               )}
             </ScrollView>
           </View>
-        </KeyboardAvoidingView>
-      </Modal>
+          </KeyboardAvoidingView>
+        </View>
+      )}
     </Screen>
   );
 }
@@ -991,9 +1005,18 @@ const styles = StyleSheet.create({
   deviceBtnText: { fontSize: 13, fontWeight: '700', color: '#334E68' },
   deviceBtnTextDel: { color: '#C0392B' },
   tip: { fontSize: 11, color: '#829AB1', lineHeight: 16, marginTop: 14 },
+  modalOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
+    justifyContent: 'flex-end',
+    zIndex: 100,
+    elevation: 100,
+  },
+  overlayBackdrop: {
+    ...StyleSheet.absoluteFillObject,
+  },
   modalRoot: {
     flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.55)',
     justifyContent: 'flex-end',
   },
   modalCard: {
@@ -1074,11 +1097,17 @@ const styles = StyleSheet.create({
   modalBtnOk: { backgroundColor: '#102A43' },
   modalBtnTextCancel: { fontSize: 15, fontWeight: '700', color: '#334E68' },
   modalBtnTextOk: { fontSize: 15, fontWeight: '800', color: '#FFFFFF' },
-  pickerRoot: {
-    flex: 1,
+  pickerOverlay: {
+    ...StyleSheet.absoluteFillObject,
     backgroundColor: 'rgba(15, 23, 42, 0.55)',
     justifyContent: 'center',
     padding: 20,
+    zIndex: 110,
+    elevation: 110,
+  },
+  pickerRoot: {
+    flex: 1,
+    justifyContent: 'center',
   },
   pickerCard: {
     backgroundColor: '#FFFFFF',
