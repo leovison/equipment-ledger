@@ -18,6 +18,7 @@ import {
   ScrollView,
   TextInput,
   Alert,
+  BackHandler,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Screen } from '../../components/Screen';
@@ -48,6 +49,24 @@ export default function DevicePickerScreen() {
   const [eqlRows, setEqlRows] = useState<Equipment[]>([]);
   const [elaDevices, setElaDevices] = useState<ElectricalDevice[]>([]);
 
+  /** 返回上一页（带兜底：无上一屏时回 ELA 列表） */
+  const goBack = useCallback(() => {
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/ela-edit');
+    }
+  }, [router]);
+
+  // Android 物理返回键兜底（gesture/按钮失效时的最后保障）
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      goBack();
+      return true;
+    });
+    return () => sub.remove();
+  }, [goBack]);
+
   // 加载数据：code 模式加载 EQL 台账全量；upstream/tie 模式加载当前 ELA 设备
   useEffect(() => {
     let cancelled = false;
@@ -72,13 +91,16 @@ export default function DevicePickerScreen() {
     };
   }, [mode]);
 
-  /** 过滤后的候选（内存过滤，与 EQL 首页/ELA 管理页一致） */
+  /** 过滤后的候选（内存过滤，与 EQL 首页完全一致：含供电/气源位置字段） */
   const candidates = useMemo(() => {
     const q = query.trim();
     if (mode === 'code') {
       if (!q) return eqlRows;
       return eqlRows.filter((r) =>
-        matchesKeyword([r.code, r.name, r.body_location, r.operator_location, r.remark], q),
+        matchesKeyword(
+          [r.code, r.name, r.remark, r.body_location, r.operator_location, r.power_location, r.gas_location],
+          q,
+        ),
       );
     }
     return elaDevices
@@ -104,9 +126,9 @@ export default function DevicePickerScreen() {
         text,
         ...extra,
       });
-      router.back();
+      goBack();
     },
-    [mode, rowIndex, router],
+    [mode, rowIndex, goBack],
   );
 
   /** 处理点击候选（含双出线变压器/联络开关的特殊选择） */
@@ -163,7 +185,11 @@ export default function DevicePickerScreen() {
     <Screen statusBarStyle="dark" safeAreaEdges={['left', 'right', 'bottom']}>
       <View style={[styles.page, { paddingTop: insets.top + 10, paddingBottom: insets.bottom + 16 }]}>
         <View style={styles.header}>
-          <Pressable style={styles.backButton} onPress={() => router.back()}>
+          <Pressable
+            style={styles.backButton}
+            onPress={goBack}
+            hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+          >
             <Text style={styles.backButtonText}>‹ 返回</Text>
           </Pressable>
           <Text style={styles.headerTitle}>{title}</Text>
@@ -185,11 +211,22 @@ export default function DevicePickerScreen() {
           contentContainerStyle={styles.listContent}
         >
           {candidates.length === 0 ? (
-            <Text style={styles.empty}>
-              {mode === 'code'
-                ? '无匹配设备（请确认 EQL 台账中已存在该设备）'
-                : `无匹配设备${selfCode ? '（已排除自身）' : ''}`}
-            </Text>
+            <View>
+              <Text style={styles.empty}>
+                {mode === 'code'
+                  ? query.trim()
+                    ? '无匹配设备（已搜索编码/名称/位置/备注/供电/气源）'
+                    : '本地 EQL 台账为空（请先在 EQL 页签导入设备清单）'
+                  : `无匹配设备${selfCode ? '（已排除自身）' : ''}`}
+              </Text>
+              {mode === 'code' ? (
+                <Text style={styles.emptyHint}>
+                  当前本地 EQL 台账共 {eqlRows.length} 条
+                  {query.trim() ? `，未找到包含「${query.trim()}」的设备` : ''}。
+                  {'\n'}请确认该编号已通过 EQL 页签的「导入清单」写入本机台账。
+                </Text>
+              ) : null}
+            </View>
           ) : (
             candidates.map((d) => {
               const code = 'code' in d ? d.code : (d as ElectricalDevice).code;
@@ -267,6 +304,7 @@ const styles = StyleSheet.create({
   list: { flex: 1 },
   listContent: { paddingBottom: 16 },
   empty: { textAlign: 'center', color: '#829AB1', fontSize: 13, paddingVertical: 32 },
+  emptyHint: { textAlign: 'center', color: '#9FB3C8', fontSize: 12, paddingHorizontal: 24, paddingBottom: 24, lineHeight: 18 },
   item: {
     flexDirection: 'row',
     alignItems: 'center',

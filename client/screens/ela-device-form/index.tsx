@@ -190,6 +190,15 @@ export default function DeviceFormScreen() {
 
   const allCodes = useMemo(() => (data ? data.devices.map((d) => d.code) : []), [data]);
 
+  /** 返回上一页（带兜底：无上一屏时回 ELA 列表） */
+  const goBack = useCallback(() => {
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/ela-edit');
+    }
+  }, [router]);
+
   const setFormField = useCallback(<K extends keyof FormState>(key: K, value: FormState[K]) => {
     setForm((prev) => ({ ...prev, [key]: value }));
   }, []);
@@ -327,12 +336,12 @@ export default function DeviceFormScreen() {
         disposal: form.disposal.trim() || undefined,
       };
       await saveElaMeta(meta);
-      router.back();
+      goBack();
       Alert.alert('已保存', isEditing ? `设备 "${code}" 修改已保存。` : `设备 "${code}" 已新增。`);
     } catch (e) {
       Alert.alert('保存失败', e instanceof Error ? e.message : '未知错误');
     }
-  }, [data, form, editingId, isEditing, validateForm, router]);
+  }, [data, form, editingId, isEditing, validateForm, goBack]);
 
   const handleDelete = useCallback(() => {
     if (!data || !isEditing) return;
@@ -362,7 +371,7 @@ export default function DeviceFormScreen() {
               const meta = await loadElaMeta();
               delete meta[String(device.id)];
               await saveElaMeta(meta);
-              router.back();
+              goBack();
               Alert.alert('已删除', `设备 "${device.code}" 已删除。`);
             } catch (e) {
               Alert.alert('删除失败', e instanceof Error ? e.message : '未知错误');
@@ -371,7 +380,7 @@ export default function DeviceFormScreen() {
         },
       ],
     );
-  }, [data, editingId, isEditing, router]);
+  }, [data, editingId, isEditing, goBack]);
 
   const title = isEditing ? `修改设备 ${form.code}` : '新增设备';
 
@@ -383,7 +392,11 @@ export default function DeviceFormScreen() {
       >
         <View style={[styles.page, { paddingTop: insets.top + 10, paddingBottom: insets.bottom + 16 }]}>
           <View style={styles.header}>
-            <Pressable style={styles.backButton} onPress={() => router.back()}>
+            <Pressable
+              style={styles.backButton}
+              onPress={goBack}
+              hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+            >
               <Text style={styles.backButtonText}>‹ 返回</Text>
             </Pressable>
             <Text style={styles.headerTitle} numberOfLines={1}>{title}</Text>
