@@ -1,7 +1,16 @@
 name: Android Build
 
 on:
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release tag/version, e.g. v14'
+        required: true
+        default: 'v14'
+        type: string
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -51,3 +60,15 @@ jobs:
           name: app-release
           path: client/android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.version }}
+          name: ${{ github.event.inputs.version }}
+          body: |
+            ${{ github.event.inputs.version }} 自动构建发布
+          files: client/android/app/build/outputs/apk/release/app-release.apk
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
