@@ -21,7 +21,6 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect } from 'expo-router';
-import { KeyboardAwareScrollView } from 'react-native-keyboard-aware-scroll-view';
 import { Screen } from '../../components/Screen';
 import { useSafeRouter, useSafeSearchParams } from '../../hooks/useSafeRouter';
 import { loadAppData, loadElaMeta, saveElaMeta } from '../../lib/electrical/storage';
@@ -34,6 +33,7 @@ import {
   type Equipment,
 } from '../../utils/database';
 import { sortByCabinet, canDeleteDevice, computeEnergized } from '../../lib/electrical/topology';
+import { matchesKeyword } from '../../utils/search';
 import {
   DEVICE_TYPE_NAMES,
   formatUpstreamRef,
@@ -125,6 +125,23 @@ export default function EditScreen() {
   const [eqlCandidates, setEqlCandidates] = useState<Equipment[]>([]);
   /** 编码是否锁定（从台账带出后不可修改；编辑已有设备也锁定） */
   const [codeLocked, setCodeLocked] = useState(false);
+
+  /**
+   * 弹窗键盘避让：组件级单一键盘监听，动态给弹窗容器加 paddingBottom。
+   * 不使用 KeyboardAwareScrollView / 多层 KeyboardAvoidingView——
+   * 主弹窗与台账选择弹窗叠加时多个键盘监听者会互相干扰（滚动抖动、触摸命中错位、渲染残留白条）。
+   */
+  const [kbHeight, setKbHeight] = useState(0);
+  useEffect(() => {
+    const show = Keyboard.addListener('keyboardDidShow', (e) => {
+      setKbHeight(e.endCoordinates?.height ?? 0);
+    });
+    const hide = Keyboard.addListener('keyboardDidHide', () => setKbHeight(0));
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
 
   const load = useCallback(async () => {
     const d = await loadAppData();
@@ -409,15 +426,18 @@ export default function EditScreen() {
     setEqlPickerVisible(false);
   }, []);
 
-  /** 台账候选：直接查询 EQL 设备台账（关键词支持通配符，匹配编码/名称/位置/备注） */
+  /**
+   * 台账候选：打开时全量加载 EQL 设备台账（与 EQL 首页 queryEquipment() 完全一致），
+   * 关键词改为内存过滤（matchesKeyword，匹配编码/名称/位置/备注，支持 * ? 通配符），
+   * 避免 SQL LIKE + ESCAPE 在 Android 上偶发报错导致列表静默为空。
+   */
   useEffect(() => {
     if (!eqlPickerVisible) return;
     let cancelled = false;
     (async () => {
       try {
-        const q = eqlPickerQuery.trim();
-        const rows = q ? await queryEquipment({ keyword: q }) : await queryEquipment();
-        if (!cancelled) setEqlCandidates(rows.slice(0, 200));
+        const rows = await queryEquipment();
+        if (!cancelled) setEqlCandidates(rows);
       } catch {
         if (!cancelled) setEqlCandidates([]);
       }
@@ -425,7 +445,15 @@ export default function EditScreen() {
     return () => {
       cancelled = true;
     };
-  }, [eqlPickerVisible, eqlPickerQuery]);
+  }, [eqlPickerVisible]);
+
+  const filteredEqlCandidates = useMemo(() => {
+    const q = eqlPickerQuery.trim();
+    if (!q) return eqlCandidates;
+    return eqlCandidates.filter((r) =>
+      matchesKeyword([r.code, r.name, r.body_location, r.operator_location, r.remark], q),
+    );
+  }, [eqlCandidates, eqlPickerQuery]);
 
   /** 更新联络开关指定连接设备输入行 */
   const updateTieConn = useCallback((index: number, value: string) => {
@@ -551,14 +579,12 @@ export default function EditScreen() {
               setModalVisible(false);
             }}
           />
-          <View style={styles.modalRoot}>
+          <View style={[styles.modalRoot, kbHeight > 0 && { paddingBottom: kbHeight }]}>
           <View style={styles.modalCard}>
-            <KeyboardAwareScrollView
+            <ScrollView
               style={styles.modalScroll}
               contentContainerStyle={styles.modalScrollContent}
               keyboardShouldPersistTaps="always"
-              enableOnAndroid
-              extraHeight={120}
             >
             <Text style={styles.modalTitle}>{editingId ? `修改设备 ${form.code}` : '新增设备'}</Text>
 
@@ -754,7 +780,7 @@ export default function EditScreen() {
                 <Text style={styles.modalBtnTextOk}>{editingId ? '保存修改' : '确认新增'}</Text>
               </Pressable>
             </View>
-            </KeyboardAwareScrollView>
+            </ScrollView>
           </View>
           </View>
         </View>
@@ -776,7 +802,7 @@ export default function EditScreen() {
               setPickerVisible(false);
             }}
           />
-          <View style={styles.pickerRoot}>
+          <View style={[styles.pickerRoot, kbHeight > 0 && { paddingBottom: kbHeight }]}>
           <View style={styles.pickerCard}>
             <View style={styles.pickerHeader}>
               <Text style={styles.pickerTitle}>
@@ -799,11 +825,9 @@ export default function EditScreen() {
               placeholder="搜索编码 / 名称 / 位置"
               placeholderTextColor="#9FB3C8"
             />
-            <KeyboardAwareScrollView
+            <ScrollView
               style={styles.pickerList}
               keyboardShouldPersistTaps="always"
-              enableOnAndroid
-              extraHeight={90}
             >
               {pickerCandidates.length === 0 ? (
                 <Text style={styles.pickerEmpty}>无匹配设备{form.code ? '（或该设备是自身）' : ''}</Text>
@@ -885,7 +909,7 @@ export default function EditScreen() {
                   </Pressable>
                 ))
               )}
-            </KeyboardAwareScrollView>
+            </ScrollView>
           </View>
           </View>
         </View>
@@ -907,10 +931,10 @@ export default function EditScreen() {
               setEqlPickerVisible(false);
             }}
           />
-          <View style={styles.pickerRoot}>
+          <View style={[styles.pickerRoot, kbHeight > 0 && { paddingBottom: kbHeight }]}>
           <View style={styles.pickerCard}>
             <View style={styles.pickerHeader}>
-              <Text style={styles.pickerTitle}>从设备台账选择</Text>
+              <Text style={styles.pickerTitle}>从EQL设备台账选择</Text>
               <Pressable
                 onPress={() => {
                   Keyboard.dismiss();
@@ -928,16 +952,14 @@ export default function EditScreen() {
               placeholder="搜索编码 / 名称 / 位置"
               placeholderTextColor="#9FB3C8"
             />
-            <KeyboardAwareScrollView
+            <ScrollView
               style={styles.pickerList}
               keyboardShouldPersistTaps="always"
-              enableOnAndroid
-              extraHeight={90}
             >
-              {eqlCandidates.length === 0 ? (
+              {filteredEqlCandidates.length === 0 ? (
                 <Text style={styles.pickerEmpty}>无匹配设备</Text>
               ) : (
-                eqlCandidates.map((r) => (
+                filteredEqlCandidates.map((r) => (
                   <Pressable key={r.id} style={styles.pickerItem} onPress={() => selectFromEql(r)}>
                     <View style={styles.pickerItemMain}>
                       <Text style={styles.pickerItemCode}>{r.code}</Text>
@@ -952,7 +974,7 @@ export default function EditScreen() {
                   </Pressable>
                 ))
               )}
-            </KeyboardAwareScrollView>
+            </ScrollView>
           </View>
           </View>
         </View>
@@ -1083,7 +1105,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(15, 23, 42, 0.55)',
     justifyContent: 'flex-end',
     zIndex: 100,
-    elevation: 100,
+    elevation: 10,
   },
   overlayBackdrop: {
     ...StyleSheet.absoluteFillObject,
@@ -1097,6 +1119,7 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
     maxHeight: '92%',
+    overflow: 'hidden',
   },
   modalScroll: {
     flexShrink: 1,
@@ -1176,7 +1199,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     padding: 20,
     zIndex: 110,
-    elevation: 110,
+    elevation: 11,
   },
   pickerRoot: {
     flex: 1,
@@ -1187,6 +1210,7 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     padding: 16,
     maxHeight: '78%',
+    overflow: 'hidden',
   },
   pickerHeader: {
     flexDirection: 'row',
