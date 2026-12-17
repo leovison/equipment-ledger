@@ -15,6 +15,7 @@ import {
   TextInput,
   Alert,
   BackHandler,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
 } from 'react-native';
@@ -233,6 +234,7 @@ export default function EditScreen() {
   }, [form]);
 
   const handleSave = useCallback(async () => {
+    Keyboard.dismiss();
     if (!data) return;
     const err = validateForm();
     if (err) {
@@ -394,6 +396,7 @@ export default function EditScreen() {
 
   /** 从台账选择设备：自动带出名称/柜号/位置（柜号与位置均取本体位置），编码锁定不可修改 */
   const selectFromEql = useCallback((row: Equipment) => {
+    Keyboard.dismiss();
     setForm((prev) => ({
       ...prev,
       code: row.code,
@@ -533,8 +536,20 @@ export default function EditScreen() {
 
       {/* 新增/编辑弹窗（页面内 overlay，绕开 RN 原生 Modal 在 Android 上的触摸响应问题） */}
       {modalVisible && (
-        <View style={styles.modalOverlay}>
-          <Pressable style={styles.overlayBackdrop} onPress={() => setModalVisible(false)} />
+        <View
+          style={styles.modalOverlay}
+          onStartShouldSetResponder={() => {
+            Keyboard.dismiss();
+            return false;
+          }}
+        >
+          <Pressable
+            style={styles.overlayBackdrop}
+            onPress={() => {
+              Keyboard.dismiss();
+              setModalVisible(false);
+            }}
+          />
           <KeyboardAvoidingView style={styles.modalRoot} behavior="padding">
           <View style={styles.modalCard}>
             <ScrollView style={styles.modalScroll} contentContainerStyle={styles.modalScrollContent} keyboardShouldPersistTaps="always">
@@ -719,7 +734,13 @@ export default function EditScreen() {
             />
 
             <View style={styles.modalActions}>
-              <Pressable style={[styles.modalBtn, styles.modalBtnCancel]} onPress={() => setModalVisible(false)}>
+              <Pressable
+                style={[styles.modalBtn, styles.modalBtnCancel]}
+                onPress={() => {
+                  Keyboard.dismiss();
+                  setModalVisible(false);
+                }}
+              >
                 <Text style={styles.modalBtnTextCancel}>取消</Text>
               </Pressable>
               <Pressable style={[styles.modalBtn, styles.modalBtnOk]} onPress={handleSave}>
@@ -734,15 +755,33 @@ export default function EditScreen() {
 
       {/* 上游设备选择弹窗（页面内 overlay）：搜索现有设备，点击选择填入上游 */}
       {pickerVisible && (
-        <View style={styles.pickerOverlay}>
-          <Pressable style={styles.overlayBackdrop} onPress={() => setPickerVisible(false)} />
+        <View
+          style={styles.pickerOverlay}
+          onStartShouldSetResponder={() => {
+            Keyboard.dismiss();
+            return false;
+          }}
+        >
+          <Pressable
+            style={styles.overlayBackdrop}
+            onPress={() => {
+              Keyboard.dismiss();
+              setPickerVisible(false);
+            }}
+          />
           <KeyboardAvoidingView style={styles.pickerRoot} behavior="padding">
           <View style={styles.pickerCard}>
             <View style={styles.pickerHeader}>
               <Text style={styles.pickerTitle}>
                 {pickerTarget === 'tie' ? '选择连接设备' : '选择上游设备'}（第 {pickerIndex + 1} 行）
               </Text>
-              <Pressable onPress={() => setPickerVisible(false)} hitSlop={8}>
+              <Pressable
+                onPress={() => {
+                  Keyboard.dismiss();
+                  setPickerVisible(false);
+                }}
+                hitSlop={8}
+              >
                 <Text style={styles.pickerClose}>✕</Text>
               </Pressable>
             </View>
@@ -752,7 +791,6 @@ export default function EditScreen() {
               onChangeText={setPickerQuery}
               placeholder="搜索编码 / 名称 / 位置"
               placeholderTextColor="#9FB3C8"
-              autoFocus
             />
             <ScrollView style={styles.pickerList} keyboardShouldPersistTaps="always">
               {pickerCandidates.length === 0 ? (
@@ -763,6 +801,7 @@ export default function EditScreen() {
                     key={d.id}
                     style={styles.pickerItem}
                     onPress={() => {
+                      Keyboard.dismiss();
                       if (d.type === 'doubleTransformer') {
                         Alert.alert(
                           '选择出线',
@@ -842,13 +881,31 @@ export default function EditScreen() {
 
       {/* 台账选择弹窗（页面内 overlay）：新增时从 EQL 设备台账查找并选择编码 */}
       {eqlPickerVisible && (
-        <View style={styles.pickerOverlay}>
-          <Pressable style={styles.overlayBackdrop} onPress={() => setEqlPickerVisible(false)} />
+        <View
+          style={styles.pickerOverlay}
+          onStartShouldSetResponder={() => {
+            Keyboard.dismiss();
+            return false;
+          }}
+        >
+          <Pressable
+            style={styles.overlayBackdrop}
+            onPress={() => {
+              Keyboard.dismiss();
+              setEqlPickerVisible(false);
+            }}
+          />
           <KeyboardAvoidingView style={styles.pickerRoot} behavior="padding">
           <View style={styles.pickerCard}>
             <View style={styles.pickerHeader}>
               <Text style={styles.pickerTitle}>从设备台账选择</Text>
-              <Pressable onPress={() => setEqlPickerVisible(false)} hitSlop={8}>
+              <Pressable
+                onPress={() => {
+                  Keyboard.dismiss();
+                  setEqlPickerVisible(false);
+                }}
+                hitSlop={8}
+              >
                 <Text style={styles.pickerClose}>✕</Text>
               </Pressable>
             </View>
@@ -858,7 +915,6 @@ export default function EditScreen() {
               onChangeText={setEqlPickerQuery}
               placeholder="搜索编码 / 名称 / 位置"
               placeholderTextColor="#9FB3C8"
-              autoFocus
             />
             <ScrollView style={styles.pickerList} keyboardShouldPersistTaps="always">
               {eqlCandidates.length === 0 ? (
