@@ -21,6 +21,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect } from 'expo-router';
+import { KeyboardAwareScrollView } from 'react-native-keyboard-aware-scroll-view';
 import { Screen } from '../../components/Screen';
 import { useSafeRouter, useSafeSearchParams } from '../../hooks/useSafeRouter';
 import { loadAppData, loadElaMeta, saveElaMeta } from '../../lib/electrical/storage';
@@ -550,9 +551,15 @@ export default function EditScreen() {
               setModalVisible(false);
             }}
           />
-          <KeyboardAvoidingView style={styles.modalRoot} behavior="padding">
+          <View style={styles.modalRoot}>
           <View style={styles.modalCard}>
-            <ScrollView style={styles.modalScroll} contentContainerStyle={styles.modalScrollContent} keyboardShouldPersistTaps="always">
+            <KeyboardAwareScrollView
+              style={styles.modalScroll}
+              contentContainerStyle={styles.modalScrollContent}
+              keyboardShouldPersistTaps="always"
+              enableOnAndroid
+              extraHeight={120}
+            >
             <Text style={styles.modalTitle}>{editingId ? `修改设备 ${form.code}` : '新增设备'}</Text>
 
             <Text style={styles.label}>编码 *{codeLocked ? '（已锁定，来自台账）' : ''}</Text>
@@ -747,9 +754,9 @@ export default function EditScreen() {
                 <Text style={styles.modalBtnTextOk}>{editingId ? '保存修改' : '确认新增'}</Text>
               </Pressable>
             </View>
-            </ScrollView>
+            </KeyboardAwareScrollView>
           </View>
-          </KeyboardAvoidingView>
+          </View>
         </View>
       )}
 
@@ -769,7 +776,7 @@ export default function EditScreen() {
               setPickerVisible(false);
             }}
           />
-          <KeyboardAvoidingView style={styles.pickerRoot} behavior="padding">
+          <View style={styles.pickerRoot}>
           <View style={styles.pickerCard}>
             <View style={styles.pickerHeader}>
               <Text style={styles.pickerTitle}>
@@ -792,7 +799,12 @@ export default function EditScreen() {
               placeholder="搜索编码 / 名称 / 位置"
               placeholderTextColor="#9FB3C8"
             />
-            <ScrollView style={styles.pickerList} keyboardShouldPersistTaps="always">
+            <KeyboardAwareScrollView
+              style={styles.pickerList}
+              keyboardShouldPersistTaps="always"
+              enableOnAndroid
+              extraHeight={90}
+            >
               {pickerCandidates.length === 0 ? (
                 <Text style={styles.pickerEmpty}>无匹配设备{form.code ? '（或该设备是自身）' : ''}</Text>
               ) : (
@@ -873,9 +885,9 @@ export default function EditScreen() {
                   </Pressable>
                 ))
               )}
-            </ScrollView>
+            </KeyboardAwareScrollView>
           </View>
-          </KeyboardAvoidingView>
+          </View>
         </View>
       )}
 
@@ -895,7 +907,7 @@ export default function EditScreen() {
               setEqlPickerVisible(false);
             }}
           />
-          <KeyboardAvoidingView style={styles.pickerRoot} behavior="padding">
+          <View style={styles.pickerRoot}>
           <View style={styles.pickerCard}>
             <View style={styles.pickerHeader}>
               <Text style={styles.pickerTitle}>从设备台账选择</Text>
@@ -916,7 +928,12 @@ export default function EditScreen() {
               placeholder="搜索编码 / 名称 / 位置"
               placeholderTextColor="#9FB3C8"
             />
-            <ScrollView style={styles.pickerList} keyboardShouldPersistTaps="always">
+            <KeyboardAwareScrollView
+              style={styles.pickerList}
+              keyboardShouldPersistTaps="always"
+              enableOnAndroid
+              extraHeight={90}
+            >
               {eqlCandidates.length === 0 ? (
                 <Text style={styles.pickerEmpty}>无匹配设备</Text>
               ) : (
@@ -935,9 +952,9 @@ export default function EditScreen() {
                   </Pressable>
                 ))
               )}
-            </ScrollView>
+            </KeyboardAwareScrollView>
           </View>
-          </KeyboardAvoidingView>
+          </View>
         </View>
       )}
     </Screen>
