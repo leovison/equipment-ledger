@@ -136,7 +136,7 @@ export default function ManageScreen() {
       <View style={[styles.actionBar, { paddingTop: insets.top + 10 }]}>
         <Pressable
           style={[styles.actionBtn, styles.actionBtnPrimary]}
-          onPress={() => router.push('/ela-edit', { add: '1' })}
+          onPress={() => router.push('/ela-device-form', { add: '1' })}
         >
           <Text style={[styles.actionBtnText, styles.actionBtnTextPrimary]}>新增</Text>
         </Pressable>

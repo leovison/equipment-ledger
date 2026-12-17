@@ -135,7 +135,7 @@ export default function DetailScreen() {
             <Text style={styles.backButtonText}>‹ 返回</Text>
           </Pressable>
           <Text style={styles.headerTitle}>设备详情</Text>
-          <Pressable style={styles.editButton} onPress={() => router.push('/ela-edit', { deviceId: device.id })}>
+          <Pressable style={styles.editButton} onPress={() => router.push('/ela-device-form', { deviceId: device.id })}>
             <Text style={styles.editButtonText}>修改</Text>
           </Pressable>
         </View>

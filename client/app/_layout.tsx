@@ -58,6 +58,8 @@ export default function RootLayout() {
           <Stack.Screen name="ela-manage" options={{ title: "ELA 管理" }} />
           <Stack.Screen name="ela-detail" options={{ title: "设备详情" }} />
           <Stack.Screen name="ela-edit" options={{ title: "设备编辑" }} />
+          <Stack.Screen name="ela-device-form" options={{ title: "设备表单" }} />
+          <Stack.Screen name="ela-device-picker" options={{ title: "设备选择" }} />
           <Stack.Screen name="ela-loss-list" options={{ title: "失电处置" }} />
           <Stack.Screen name="ela-import-data" options={{ title: "导入清单" }} />
         </Stack>
