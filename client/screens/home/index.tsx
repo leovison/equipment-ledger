@@ -4,6 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from 'expo-router';
 import Toast from 'react-native-toast-message';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import Constants from 'expo-constants';
 
 import { Screen } from '@/components/Screen';
 import { NUCLEAR_BLUE } from '@/components/NuclearHeader';
@@ -283,6 +284,7 @@ export default function HomePage() {
           <View className="flex-row items-center gap-2">
             <Ionicons name="nuclear" size={22} color="#FFFFFF" />
             <Text className="text-white text-xl font-bold">EQS</Text>
+            <Text className="text-white/70 text-[11px] mt-1">v{Constants.expoConfig?.version ?? ''}</Text>
           </View>
           <View className="flex-row items-center gap-3">
             <Pressable onPress={handleExport} className="p-1.5 active:opacity-70">
