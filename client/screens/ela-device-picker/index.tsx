@@ -3,30 +3,34 @@
  *
  * 从 ELA 表单页通过 router.push 进入，选择后 setPickerResult + router.back() 返回。
  * 三种模式：
- * - mode=code：新增设备编码，从 EQL 台账全量查询（与 EQL 首页 queryEquipment() 一致，内存过滤）
+ * - mode=code：新增设备编码，从 EQL 台账查询（SQL 侧关键词过滤 + 分页 + 轻量字段）
  * - mode=upstream：选择上游供电设备（从当前 ELA 数据中过滤，排除自身）
  * - mode=tie：选择联络开关触点连接设备（从当前 ELA 数据中过滤，排除自身）
  *
+ * v23 关键修复（v22 报 java.lang.OutOfMemoryError）：
+ * - 不再一次性 `SELECT *` 全量读整张 equipment 表（含 images/videos 大字段），改为只取文本字段
+ * - 关键词过滤下推到 SQL，避免把全表拉进内存再过滤
+ * - 列表改 FlatList 虚拟化，不再一次挂载上百个 View
  * 全屏页面没有弹窗层叠、没有弹窗+键盘叠加，交互与触摸在 Android 上稳定可靠。
  */
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   Pressable,
-  ScrollView,
+  FlatList,
   TextInput,
   Alert,
   BackHandler,
   Keyboard,
+  ActivityIndicator,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Screen } from '../../components/Screen';
 import { useSafeRouter, useSafeSearchParams } from '../../hooks/useSafeRouter';
 import { loadAppData } from '../../lib/electrical/storage';
-import { queryEquipment, type Equipment } from '../../utils/database';
-import { matchesKeyword } from '../../utils/search';
+import { countEquipment, queryEquipment, type Equipment } from '../../utils/database';
 import { DEVICE_TYPE_NAMES, type ElectricalDevice } from '../../lib/electrical/types';
 import { setPickerResult } from '../../lib/electrical/picker-store';
 
@@ -38,6 +42,9 @@ const TITLES: Record<PickerMode, string> = {
   tie: '选择连接设备',
 };
 
+/** 每页条数：分页读取，避免一次读全表把堆打满 */
+const PAGE_SIZE = 200;
+
 export default function DevicePickerScreen() {
   const router = useSafeRouter();
   const insets = useSafeAreaInsets();
@@ -48,9 +55,14 @@ export default function DevicePickerScreen() {
 
   const [query, setQuery] = useState('');
   const [eqlRows, setEqlRows] = useState<Equipment[]>([]);
+  const [eqlTotal, setEqlTotal] = useState(0);
+  const [eqlLoading, setEqlLoading] = useState(false);
+  const [eqlHasMore, setEqlHasMore] = useState(false);
   const [elaDevices, setElaDevices] = useState<ElectricalDevice[]>([]);
   /** 加载失败的真实原因（不再静默吞掉，便于定位数据不连通） */
   const [loadError, setLoadError] = useState<string | null>(null);
+  /** 分页/并发保护：只接受最新一次请求的结果 */
+  const reqSeq = useRef(0);
 
   /** 返回上一页（带兜底：无上一屏时回 ELA 列表）；先收起键盘避免 Android 触摸被键盘拦截 */
   const goBack = useCallback(() => {
@@ -71,55 +83,96 @@ export default function DevicePickerScreen() {
     return () => sub.remove();
   }, [goBack]);
 
-  // 加载数据：code 模式加载 EQL 台账全量；upstream/tie 模式加载当前 ELA 设备
-  const load = useCallback(async () => {
+  /** 加载 EQL 台账（分页）：reset=true 从头加载，否则追加下一页 */
+  const loadEql = useCallback(async (keyword: string, reset: boolean) => {
+    const seq = ++reqSeq.current;
+    setLoadError(null);
+    if (reset) {
+      setEqlLoading(true);
+    }
+    try {
+      const kw = keyword.trim();
+      const offset = reset ? 0 : eqlRows.length;
+      const [rows, total] = await Promise.all([
+        queryEquipment({ lite: true, keyword: kw || undefined, limit: PAGE_SIZE, offset }),
+        reset ? countEquipment({ keyword: kw || undefined }) : Promise.resolve(-1),
+      ]);
+      if (seq !== reqSeq.current) return; // 已有更新的请求，丢弃本次结果
+      setEqlRows((prev) => {
+        const next = reset ? rows : [...prev, ...rows];
+        setEqlHasMore(next.length < (total >= 0 ? total : eqlTotal));
+        return next;
+      });
+      if (total >= 0) setEqlTotal(total);
+    } catch (e) {
+      if (seq !== reqSeq.current) return;
+      const msg = e instanceof Error ? e.message : String(e);
+      setLoadError(msg);
+      if (reset) {
+        setEqlRows([]);
+        setEqlTotal(0);
+        setEqlHasMore(false);
+      }
+    } finally {
+      if (seq === reqSeq.current) setEqlLoading(false);
+    }
+  }, [eqlRows.length, eqlTotal]);
+
+  /** upstream/tie 模式：从当前 ELA 数据加载 */
+  const loadEla = useCallback(async () => {
     setLoadError(null);
     try {
-      if (mode === 'code') {
-        const rows = await queryEquipment();
-        setEqlRows(rows);
-      } else {
-        const d = await loadAppData();
-        setElaDevices(d.devices);
-      }
+      const d = await loadAppData();
+      setElaDevices(d.devices);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       setLoadError(msg);
-      if (mode === 'code') setEqlRows([]);
-      else setElaDevices([]);
+      setElaDevices([]);
     }
-  }, [mode]);
+  }, []);
 
   useEffect(() => {
-    void load();
+    if (mode === 'code') {
+      void loadEql('', true);
+    } else {
+      void loadEla();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode]);
 
-  /** 过滤后的候选（内存过滤，与 EQL 首页完全一致：含供电/气源位置字段） */
-  const candidates = useMemo(() => {
-    const q = query.trim();
-    if (mode === 'code') {
-      if (!q) return eqlRows;
-      return eqlRows.filter((r) =>
-        matchesKeyword(
-          [r.code, r.name, r.remark, r.body_location, r.operator_location, r.power_location, r.gas_location],
-          q,
-        ),
-      );
-    }
+  // 关键词变化：防抖后从第一页重新查（SQL 侧过滤，结果始终完整）
+  useEffect(() => {
+    if (mode !== 'code') return;
+    const t = setTimeout(() => {
+      void loadEql(query, true);
+    }, 250);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query, mode]);
+
+  /** 触底加载下一页 */
+  const onEndReached = useCallback(() => {
+    if (mode !== 'code') return;
+    if (eqlLoading || !eqlHasMore) return;
+    void loadEql(query, false);
+  }, [mode, eqlLoading, eqlHasMore, loadEql, query]);
+
+  /** upstream/tie 的候选（内存过滤，数据量小） */
+  const elaCandidates = useMemo(() => {
+    const q = query.trim().toLowerCase();
     return elaDevices
       .filter((d) => {
         if (selfCode && d.code.toLowerCase() === selfCode) return false;
         if (!q) return true;
         return (
-          d.code.toLowerCase().includes(q.toLowerCase()) ||
-          d.name.toLowerCase().includes(q.toLowerCase()) ||
-          (d.cabinetNo ?? '').toLowerCase().includes(q.toLowerCase()) ||
-          (d.position ?? '').toLowerCase().includes(q.toLowerCase())
+          d.code.toLowerCase().includes(q) ||
+          d.name.toLowerCase().includes(q) ||
+          (d.cabinetNo ?? '').toLowerCase().includes(q) ||
+          (d.position ?? '').toLowerCase().includes(q)
         );
       })
       .sort((a, b) => a.code.localeCompare(b.code, 'zh-Hans-CN'));
-  }, [mode, query, eqlRows, elaDevices, selfCode]);
+  }, [elaDevices, query, selfCode]);
 
   /** 直接返回（填入普通编码） */
   const pickText = useCallback(
@@ -184,6 +237,57 @@ export default function DevicePickerScreen() {
   );
 
   const title = TITLES[mode];
+  const listData: (Equipment | ElectricalDevice)[] = mode === 'code' ? eqlRows : elaCandidates;
+  const isEmpty = listData.length === 0 && !eqlLoading;
+
+  const renderItem = useCallback(
+    ({ item: d }: { item: Equipment | ElectricalDevice }) => {
+      const code = d.code;
+      const name = 'name' in d ? (d.name ?? '') : '';
+      const bodyLocation =
+        'body_location' in d
+          ? (d as Equipment).body_location ?? ''
+          : (d as ElectricalDevice).position ?? (d as ElectricalDevice).cabinetNo ?? '';
+      const type = 'type' in d ? (d as ElectricalDevice).type : undefined;
+      const voltageLevel = 'voltageLevel' in d ? (d as ElectricalDevice).voltageLevel : undefined;
+      const position =
+        'body_location' in d
+          ? (d as Equipment).body_location ?? ''
+          : (d as ElectricalDevice).position
+            ? `位置：${(d as ElectricalDevice).position}`
+            : (d as ElectricalDevice).cabinetNo
+              ? `柜号：${(d as ElectricalDevice).cabinetNo}`
+              : '';
+      return (
+        <Pressable
+          style={styles.item}
+          onPress={() =>
+            handlePick({
+              code,
+              name,
+              bodyLocation,
+              type,
+            })
+          }
+        >
+          <View style={styles.itemMain}>
+            <Text style={styles.itemCode}>{code}</Text>
+            {name ? (
+              <Text style={styles.itemName} numberOfLines={1}>{name}</Text>
+            ) : null}
+            {position ? (
+              <Text style={styles.itemPos} numberOfLines={1}>{position}</Text>
+            ) : null}
+          </View>
+          <View style={styles.itemMeta}>
+            {type ? <Text style={styles.itemType}>{DEVICE_TYPE_NAMES[type]}</Text> : null}
+            {voltageLevel ? <Text style={styles.itemLevel}>{voltageLevel}</Text> : null}
+          </View>
+        </Pressable>
+      );
+    },
+    [handlePick],
+  );
 
   return (
     <Screen statusBarStyle="dark" safeAreaEdges={['left', 'right', 'bottom']}>
@@ -215,85 +319,73 @@ export default function DevicePickerScreen() {
           returnKeyType="search"
         />
 
-        <ScrollView
+        {loadError ? (
+          <View style={styles.errorBox}>
+            <Text style={styles.errorText}>数据加载失败：{loadError}</Text>
+            <Pressable
+              style={styles.retryBtn}
+              onPress={() => {
+                if (mode === 'code') void loadEql(query, true);
+                else void loadEla();
+              }}
+            >
+              <Text style={styles.retryBtnText}>重试</Text>
+            </Pressable>
+          </View>
+        ) : null}
+
+        <FlatList
           style={styles.list}
+          data={listData}
+          keyExtractor={(d, i) => `${d.id ?? d.code}-${i}`}
+          renderItem={renderItem}
           keyboardShouldPersistTaps="always"
           contentContainerStyle={styles.listContent}
-        >
-          {candidates.length === 0 ? (
-            <View>
-              {loadError ? (
-                <View style={styles.errorBox}>
-                  <Text style={styles.errorText}>数据加载失败：{loadError}</Text>
-                  <Pressable style={styles.retryBtn} onPress={() => void load()}>
-                    <Text style={styles.retryBtnText}>重试</Text>
-                  </Pressable>
-                </View>
-              ) : (
-                <>
-                  <Text style={styles.empty}>
-                    {mode === 'code'
-                      ? query.trim()
-                        ? '无匹配设备（已搜索编码/名称/位置/备注/供电/气源）'
-                        : '本地 EQL 台账为空（请先在 EQL 页签导入设备清单）'
-                      : `无匹配设备${selfCode ? '（已排除自身）' : ''}`}
+          // 虚拟化：只挂载可见区域附近的行，避免上百个 View 常驻内存
+          initialNumToRender={12}
+          maxToRenderPerBatch={12}
+          windowSize={7}
+          removeClippedSubviews
+          onEndReachedThreshold={0.4}
+          onEndReached={onEndReached}
+          ListFooterComponent={
+            mode === 'code' && eqlLoading && eqlRows.length > 0 ? (
+              <View style={styles.footer}>
+                <ActivityIndicator size="small" color="#486581" />
+                <Text style={styles.footerText}>加载中…</Text>
+              </View>
+            ) : mode === 'code' && eqlRows.length > 0 ? (
+              <Text style={styles.footerText}>
+                已显示 {eqlRows.length} / {eqlTotal || eqlRows.length} 条
+              </Text>
+            ) : null
+          }
+          ListEmptyComponent={
+            eqlLoading ? (
+              <View style={styles.footer}>
+                <ActivityIndicator size="small" color="#486581" />
+                <Text style={styles.footerText}>正在读取台账…</Text>
+              </View>
+            ) : isEmpty ? (
+              <View>
+                <Text style={styles.empty}>
+                  {mode === 'code'
+                    ? query.trim()
+                      ? '无匹配设备（已搜索编码/名称/位置/备注/供电/气源）'
+                      : '本地 EQL 台账为空（请先在 EQL 页签导入设备清单）'
+                    : `无匹配设备${selfCode ? '（已排除自身）' : ''}`}
+                </Text>
+                {mode === 'code' ? (
+                  <Text style={styles.emptyHint}>
+                    当前本地 EQL 台账共 {eqlTotal} 条
+                    {query.trim() ? `，未找到包含「${query.trim()}」的设备` : ''}。
+                    {'\n'}请确认该编号已通过 EQL 页签的「导入清单」写入本机台账。
                   </Text>
-                  {mode === 'code' ? (
-                    <Text style={styles.emptyHint}>
-                      当前本地 EQL 台账共 {eqlRows.length} 条
-                      {query.trim() ? `，未找到包含「${query.trim()}」的设备` : ''}。
-                      {'\n'}请确认该编号已通过 EQL 页签的「导入清单」写入本机台账。
-                    </Text>
-                  ) : null}
-                </>
-              )}
-            </View>
-          ) : (
-            candidates.map((d) => {
-              const code = 'code' in d ? d.code : (d as ElectricalDevice).code;
-              const name = 'name' in d ? (d.name ?? '') : (d as ElectricalDevice).name;
-              const bodyLocation = 'body_location' in d ? d.body_location ?? '' : (d as ElectricalDevice).position ?? (d as ElectricalDevice).cabinetNo ?? '';
-              const type = 'type' in d ? (d as ElectricalDevice).type : undefined;
-              const voltageLevel = 'voltageLevel' in d ? (d as ElectricalDevice).voltageLevel : undefined;
-              const position =
-                'body_location' in d
-                  ? (d.body_location ?? '')
-                  : (d as ElectricalDevice).position
-                    ? `位置：${(d as ElectricalDevice).position}`
-                    : (d as ElectricalDevice).cabinetNo
-                      ? `柜号：${(d as ElectricalDevice).cabinetNo}`
-                      : '';
-              return (
-                <Pressable
-                  key={d.id ?? code}
-                  style={styles.item}
-                  onPress={() =>
-                    handlePick({
-                      code,
-                      name,
-                      bodyLocation,
-                      type,
-                    })
-                  }
-                >
-                  <View style={styles.itemMain}>
-                    <Text style={styles.itemCode}>{code}</Text>
-                    {name ? (
-                      <Text style={styles.itemName} numberOfLines={1}>{name}</Text>
-                    ) : null}
-                    {position ? (
-                      <Text style={styles.itemPos} numberOfLines={1}>{position}</Text>
-                    ) : null}
-                  </View>
-                  <View style={styles.itemMeta}>
-                    {type ? <Text style={styles.itemType}>{DEVICE_TYPE_NAMES[type]}</Text> : null}
-                    {voltageLevel ? <Text style={styles.itemLevel}>{voltageLevel}</Text> : null}
-                  </View>
-                </Pressable>
-              );
-            })
-          )}
-        </ScrollView>
+                ) : null}
+              </View>
+            ) : null
+          }
+        />
       </View>
     </Screen>
   );
@@ -328,14 +420,15 @@ const styles = StyleSheet.create({
   listContent: { paddingBottom: 16 },
   empty: { textAlign: 'center', color: '#829AB1', fontSize: 13, paddingVertical: 32 },
   emptyHint: { textAlign: 'center', color: '#9FB3C8', fontSize: 12, paddingHorizontal: 24, paddingBottom: 24, lineHeight: 18 },
+  footer: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 14 },
+  footerText: { textAlign: 'center', color: '#9FB3C8', fontSize: 12, paddingVertical: 12 },
   errorBox: {
-    marginTop: 16,
-    marginHorizontal: 8,
+    marginBottom: 10,
     backgroundColor: '#FDECEA',
     borderRadius: 10,
     borderWidth: 1,
     borderColor: '#F5B5AC',
-    padding: 14,
+    padding: 12,
     alignItems: 'center',
   },
   errorText: { color: '#C0392B', fontSize: 12, lineHeight: 17, textAlign: 'center' },

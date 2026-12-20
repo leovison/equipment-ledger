@@ -374,6 +374,11 @@ export default function HomePage() {
           />
         )}
         contentContainerStyle={{ padding: 16, paddingTop: 8 }}
+        // 虚拟化参数：只保留少量行，滚出屏幕的缩略图随之释放，降低 Bitmap 堆压力
+        initialNumToRender={8}
+        maxToRenderPerBatch={8}
+        windowSize={5}
+        removeClippedSubviews
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={NUCLEAR_BLUE} />}
         ListEmptyComponent={
           <View className="items-center py-20 px-8">

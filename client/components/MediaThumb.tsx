@@ -33,6 +33,10 @@ export function MediaThumb({
       source={{ uri }}
       className={className}
       resizeMode="cover"
+      // Android 关键：resize 让原生按控件尺寸下采样解码，
+      // 否则手机拍的大图会以原始分辨率进 Bitmap 堆，几十张就把 Java 堆（384MB）撑爆。
+      resizeMethod="resize"
+      fadeDuration={0}
       onError={() => setFailed(true)}
     />
   );

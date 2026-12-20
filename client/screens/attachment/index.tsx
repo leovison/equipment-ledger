@@ -51,6 +51,9 @@ function MediaViewer({ attachment }: { attachment: AttachmentItem }) {
       source={{ uri: attachment.uri }}
       style={{ flex: 1, width: '100%', height: '100%' }}
       resizeMode="contain"
+      // Android：按屏幕尺寸下采样解码，避免大图以原始分辨率占满 Bitmap 堆
+      resizeMethod="resize"
+      fadeDuration={0}
       onError={() => setFailed(true)}
     />
   );

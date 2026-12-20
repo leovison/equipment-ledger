@@ -147,19 +147,34 @@ function rowToEquipment(row: Record<string, unknown>): Equipment {
 export interface QueryFilter {
   keyword?: string;
   level?: string;
+  /** 轻量模式：只取列表需要的文本字段，不读 images/videos 大字段（避免一次性撑爆 JS/Java 堆） */
+  lite?: boolean;
+  /** 分页：本页最大条数（>0 时生效） */
+  limit?: number;
+  /** 分页：偏移量 */
+  offset?: number;
 }
 
 /**
- * 查询设备列表，支持关键词（编码/名称/备注，* 通配符）与分级筛选
+ * 轻量字段投影：排除 images/videos。
+ * 选择列表只需要编码/名称/位置等文本字段，读大字段是纯浪费，且在本机数据量大时会 OOM。
  */
-export async function queryEquipment(filter?: QueryFilter): Promise<Equipment[]> {
-  const database = getDb();
+const LITE_COLUMNS =
+  'id, seq, code, name, body_location, operator_location, power_location, gas_location, level, remark, created_at, updated_at';
+
+/** 组装 WHERE 与绑定参数（queryEquipment / countEquipment 共用，保证过滤条件一致） */
+function buildEquipmentWhere(filter?: QueryFilter): {
+  where: string;
+  params: SQLite.SQLiteBindValue[];
+} {
   const conditions: string[] = [];
-  const params: SQLite.SQLiteBindParams = [];
+  const params: SQLite.SQLiteBindValue[] = [];
 
   if (filter?.keyword?.trim()) {
     const kw = toLikePattern(filter.keyword.trim());
-    conditions.push('(code LIKE ? ESCAPE \'\\\' OR name LIKE ? ESCAPE \'\\\' OR remark LIKE ? ESCAPE \'\\\' OR body_location LIKE ? ESCAPE \'\\\' OR operator_location LIKE ? ESCAPE \'\\\' OR power_location LIKE ? ESCAPE \'\\\' OR gas_location LIKE ? ESCAPE \'\\\')');
+    conditions.push(
+      '(code LIKE ? ESCAPE \'\\\' OR name LIKE ? ESCAPE \'\\\' OR remark LIKE ? ESCAPE \'\\\' OR body_location LIKE ? ESCAPE \'\\\' OR operator_location LIKE ? ESCAPE \'\\\' OR power_location LIKE ? ESCAPE \'\\\' OR gas_location LIKE ? ESCAPE \'\\\')',
+    );
     params.push(kw, kw, kw, kw, kw, kw, kw);
   }
   if (filter?.level?.trim()) {
@@ -168,10 +183,43 @@ export async function queryEquipment(filter?: QueryFilter): Promise<Equipment[]>
   }
 
   const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  return { where, params };
+}
+
+/**
+ * 查询设备列表，支持关键词（编码/名称/备注，* 通配符）与分级筛选；
+ * lite=true 时不读 images/videos；limit/offset 用于分页。
+ */
+export async function queryEquipment(filter?: QueryFilter): Promise<Equipment[]> {
+  const database = getDb();
+  const { where, params } = buildEquipmentWhere(filter);
+  const columns = filter?.lite ? LITE_COLUMNS : '*';
+  const limit =
+    typeof filter?.limit === 'number' && Number.isFinite(filter.limit) && filter.limit > 0
+      ? Math.floor(filter.limit)
+      : 0;
+  const offset =
+    typeof filter?.offset === 'number' && Number.isFinite(filter.offset) && filter.offset > 0
+      ? Math.floor(filter.offset)
+      : 0;
+
+  const page = limit > 0 ? ' LIMIT ? OFFSET ?' : '';
   // 默认按修改/新增时间由新到旧展示（updated_at 兜底 created_at/id）
-  const sql = `SELECT * FROM equipment ${where} ORDER BY updated_at DESC, created_at DESC, id DESC`;
-  const rows = await database.getAllAsync<Record<string, unknown>>(sql, params);
+  const sql = `SELECT ${columns} FROM equipment ${where} ORDER BY updated_at DESC, created_at DESC, id DESC${page}`;
+  const bind: SQLite.SQLiteBindValue[] = limit > 0 ? [...params, limit, offset] : params;
+  const rows = await database.getAllAsync<Record<string, unknown>>(sql, bind);
   return rows.map(rowToEquipment);
+}
+
+/** 统计满足条件的设备条数（与 queryEquipment 过滤条件一致） */
+export async function countEquipment(filter?: QueryFilter): Promise<number> {
+  const database = getDb();
+  const { where, params } = buildEquipmentWhere(filter);
+  const row = await database.getFirstAsync<{ c: number }>(
+    `SELECT COUNT(*) AS c FROM equipment ${where}`,
+    params,
+  );
+  return Number(row?.c ?? 0);
 }
 
 export async function getEquipmentById(id: number): Promise<Equipment | null> {
