@@ -116,6 +116,13 @@ export default function DeviceFormScreen() {
   const [codeLocked, setCodeLocked] = useState(false);
   /** 表单是否已就绪（编辑时等待 data 加载完成后填充） */
   const [ready, setReady] = useState(false);
+  /** 可选类型/电压等级：内置选项 + 用户自定义新增的选项 */
+  const [typeOptions, setTypeOptions] = useState<DeviceType[]>(DEVICE_TYPES);
+  const [levelOptions, setLevelOptions] = useState<VoltageLevel[]>(VOLTAGE_LEVELS);
+  const [customTypeOpen, setCustomTypeOpen] = useState(false);
+  const [customTypeText, setCustomTypeText] = useState('');
+  const [customLevelOpen, setCustomLevelOpen] = useState(false);
+  const [customLevelText, setCustomLevelText] = useState('');
 
   const isEditing = editingId !== null;
 
@@ -124,10 +131,16 @@ export default function DeviceFormScreen() {
     setData(d);
   }, []);
 
+  // 数据只在进入页面时加载一次（loadAppData 已改为 lite 查询，不读图片/视频大字段）。
+  // 编辑模式从选择页返回时再刷新一次，新增模式返回不重复加载，减少无谓等待。
+  useEffect(() => {
+    void load();
+  }, [load]);
+
   useFocusEffect(
     useCallback(() => {
-      void load();
-    }, [load]),
+      if (params.deviceId) void load();
+    }, [load, params.deviceId]),
   );
 
   // 初始化表单（仅首次，避免聚焦重新加载 data 时覆盖用户未保存的输入）：
@@ -201,6 +214,144 @@ export default function DeviceFormScreen() {
     setForm((prev) => ({ ...prev, [key]: value }));
   }, []);
 
+  /**
+   * 退出文本框编辑态：Keyboard.dismiss() 会同时收起键盘并清除输入框焦点。
+   * 用户要求的两条规则都收敛到这里：
+   * 1) 用户收起键盘（返回键/下滑/点空白）→ keyboardDidHide 里再 dismiss 一次，确保焦点不残留；
+   * 2) 用户点击非文本框区域 → 根视图 capture 阶段先 dismiss，再让被点的按钮正常响应。
+   */
+  const exitEditing = useCallback(() => {
+    Keyboard.dismiss();
+  }, []);
+
+  useEffect(() => {
+    const sub = Keyboard.addListener('keyboardDidHide', () => {
+      // 焦点残留会让 Android 上的按钮首次点击被当作「收键盘」而失效，这里强制清除
+      Keyboard.dismiss();
+    });
+    return () => sub.remove();
+  }, []);
+
+  /** 编辑已有设备时，把设备上的自定义类型/电压补进可选列表，避免选中态丢失 */
+  useEffect(() => {
+    if (!ready) return;
+    setTypeOptions((prev) => (prev.includes(form.type) ? prev : [...prev, form.type]));
+    setLevelOptions((prev) => (prev.includes(form.voltageLevel) ? prev : [...prev, form.voltageLevel]));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready]);
+
+  const pickType = useCallback(
+    (t: DeviceType) => {
+      exitEditing();
+      setForm((prev) => ({
+        ...prev,
+        type: t,
+        orientation: t === 'tieSwitch' ? 'h' : prev.orientation ?? 'v',
+      }));
+    },
+    [exitEditing],
+  );
+
+  const pickLevel = useCallback(
+    (lv: VoltageLevel) => {
+      exitEditing();
+      setFormField('voltageLevel', lv);
+    },
+    [exitEditing, setFormField],
+  );
+
+  /** 确认新增自定义类型 */
+  const confirmCustomType = useCallback(() => {
+    const v = customTypeText.trim();
+    if (!v) {
+      setCustomTypeOpen(false);
+      return;
+    }
+    const val = v as unknown as DeviceType;
+    setTypeOptions((prev) => (prev.includes(val) ? prev : [...prev, val]));
+    setForm((prev) => ({
+      ...prev,
+      type: val,
+      orientation: prev.orientation ?? 'v',
+    }));
+    setCustomTypeOpen(false);
+    setCustomTypeText('');
+    exitEditing();
+  }, [customTypeText, exitEditing]);
+
+  /** 确认新增自定义电压等级 */
+  const confirmCustomLevel = useCallback(() => {
+    const v = customLevelText.trim();
+    if (!v) {
+      setCustomLevelOpen(false);
+      return;
+    }
+    const val = v as unknown as VoltageLevel;
+    setLevelOptions((prev) => (prev.includes(val) ? prev : [...prev, val]));
+    setFormField('voltageLevel', val);
+    setCustomLevelOpen(false);
+    setCustomLevelText('');
+    exitEditing();
+  }, [customLevelText, exitEditing, setFormField]);
+
+  /** 类型 chips：依赖稳定，输入其他字段时不会重渲染整排按钮 */
+  const typeChips = useMemo(
+    () => (
+      <View style={styles.typeRow}>
+        {typeOptions.map((t) => (
+          <Pressable
+            key={t}
+            style={[styles.typeChip, form.type === t && styles.typeChipActive]}
+            onPress={() => pickType(t)}
+          >
+            <Text style={[styles.typeChipText, form.type === t && styles.typeChipTextActive]}>
+              {DEVICE_TYPE_NAMES[t] ?? t}
+            </Text>
+          </Pressable>
+        ))}
+        <Pressable
+          style={[styles.typeChip, styles.typeChipAdd]}
+          onPress={() => {
+            exitEditing();
+            setCustomTypeOpen(true);
+          }}
+        >
+          <Text style={styles.typeChipAddText}>＋ 自定义</Text>
+        </Pressable>
+      </View>
+    ),
+    [typeOptions, form.type, pickType, exitEditing],
+  );
+
+  /** 电压等级 chips */
+  const levelChips = useMemo(
+    () => (
+      <View style={styles.typeRow}>
+        {levelOptions.map((lv) => (
+          <Pressable
+            key={lv}
+            style={[styles.typeChip, form.voltageLevel === lv && styles.typeChipActive]}
+            onPress={() => pickLevel(lv)}
+          >
+            <Text style={[styles.typeChipText, form.voltageLevel === lv && styles.typeChipTextActive]}>
+              {lv}
+            </Text>
+          </Pressable>
+        ))}
+        <Pressable
+          style={[styles.typeChip, styles.typeChipAdd]}
+          onPress={() => {
+            exitEditing();
+            setCustomLevelOpen(true);
+          }}
+        >
+          <Text style={styles.typeChipAddText}>＋ 自定义</Text>
+        </Pressable>
+      </View>
+    ),
+    [levelOptions, form.voltageLevel, pickLevel, exitEditing],
+  );
+
   /** 添加一个上游输入行（默认最多 6 个） */
   const addUpstream = useCallback(() => {
     setForm((prev) => {
@@ -269,7 +420,12 @@ export default function DeviceFormScreen() {
 
   const handleSave = useCallback(async () => {
     Keyboard.dismiss();
-    if (!data) return;
+    if (!data) {
+      // 数据还没就绪（进入页面后极短时间内点保存）：提示并补一次加载，避免「点了没反应」
+      Alert.alert('数据准备中', '正在读取本地台账，请稍候再点一次。');
+      void load();
+      return;
+    }
     const err = validateForm();
     if (err) {
       Alert.alert('信息不完整', err);
@@ -339,7 +495,7 @@ export default function DeviceFormScreen() {
     } catch (e) {
       Alert.alert('保存失败', e instanceof Error ? e.message : '未知错误');
     }
-  }, [data, form, editingId, isEditing, validateForm, goBack]);
+  }, [data, form, editingId, isEditing, validateForm, goBack, load]);
 
   const handleDelete = useCallback(() => {
     if (!data || !isEditing) return;
@@ -386,8 +542,9 @@ export default function DeviceFormScreen() {
     <Screen statusBarStyle="dark" safeAreaEdges={['left', 'right', 'bottom']}>
         <View
           style={[styles.page, { paddingTop: insets.top + 10, paddingBottom: insets.bottom + 16 }]}
-          onStartShouldSetResponder={() => {
-            // Android 键盘弹出后触摸易被键盘层吞掉：任何触摸先收起键盘，但不拦截事件
+          onStartShouldSetResponderCapture={() => {
+            // 点击任何非文本框区域：先收起键盘并清除输入框焦点（退出文本框选择态），
+            // 但不拦截触摸（return false），让被点的按钮照常响应
             Keyboard.dismiss();
             return false;
           }}
@@ -445,40 +602,64 @@ export default function DeviceFormScreen() {
               />
 
               <Text style={styles.label}>类型 *</Text>
-              <View style={styles.typeRow}>
-                {DEVICE_TYPES.map((t) => (
-                  <Pressable
-                    key={t}
-                    style={[styles.typeChip, form.type === t && styles.typeChipActive]}
-                    onPress={() =>
-                      setForm((prev) => ({
-                        ...prev,
-                        type: t,
-                        orientation: t === 'tieSwitch' ? 'h' : prev.orientation ?? 'v',
-                      }))
-                    }
-                  >
-                    <Text style={[styles.typeChipText, form.type === t && styles.typeChipTextActive]}>
-                      {DEVICE_TYPE_NAMES[t]}
-                    </Text>
+              {typeChips}
+              {customTypeOpen ? (
+                <View style={styles.customRow}>
+                  <TextInput
+                    style={[styles.input, styles.customInput]}
+                    value={customTypeText}
+                    onChangeText={setCustomTypeText}
+                    placeholder="输入新类型名称，如 变频器"
+                    placeholderTextColor="#9FB3C8"
+                    autoFocus
+                    returnKeyType="done"
+                    onSubmitEditing={confirmCustomType}
+                  />
+                  <Pressable style={styles.customOkBtn} onPress={confirmCustomType}>
+                    <Text style={styles.customOkText}>确定</Text>
                   </Pressable>
-                ))}
-              </View>
+                  <Pressable
+                    style={styles.customCancelBtn}
+                    onPress={() => {
+                      setCustomTypeOpen(false);
+                      setCustomTypeText('');
+                      exitEditing();
+                    }}
+                  >
+                    <Text style={styles.customCancelText}>取消</Text>
+                  </Pressable>
+                </View>
+              ) : null}
 
               <Text style={styles.label}>电压等级 *</Text>
-              <View style={styles.typeRow}>
-                {VOLTAGE_LEVELS.map((lv) => (
-                  <Pressable
-                    key={lv}
-                    style={[styles.typeChip, form.voltageLevel === lv && styles.typeChipActive]}
-                    onPress={() => setFormField('voltageLevel', lv)}
-                  >
-                    <Text style={[styles.typeChipText, form.voltageLevel === lv && styles.typeChipTextActive]}>
-                      {lv}
-                    </Text>
+              {levelChips}
+              {customLevelOpen ? (
+                <View style={styles.customRow}>
+                  <TextInput
+                    style={[styles.input, styles.customInput]}
+                    value={customLevelText}
+                    onChangeText={setCustomLevelText}
+                    placeholder="输入新电压等级，如 6kV"
+                    placeholderTextColor="#9FB3C8"
+                    autoFocus
+                    returnKeyType="done"
+                    onSubmitEditing={confirmCustomLevel}
+                  />
+                  <Pressable style={styles.customOkBtn} onPress={confirmCustomLevel}>
+                    <Text style={styles.customOkText}>确定</Text>
                   </Pressable>
-                ))}
-              </View>
+                  <Pressable
+                    style={styles.customCancelBtn}
+                    onPress={() => {
+                      setCustomLevelOpen(false);
+                      setCustomLevelText('');
+                      exitEditing();
+                    }}
+                  >
+                    <Text style={styles.customCancelText}>取消</Text>
+                  </Pressable>
+                </View>
+              ) : null}
 
               {(form.type === 'switch' || form.type === 'doubleSwitch' || form.type === 'tieSwitch') && (
                 <>
@@ -729,6 +910,29 @@ const styles = StyleSheet.create({
   typeChipActive: { backgroundColor: '#102A43', borderColor: '#102A43' },
   typeChipText: { fontSize: 13, fontWeight: '600', color: '#334E68' },
   typeChipTextActive: { color: '#FFFFFF' },
+  /** 「＋ 自定义」入口样式：虚线边框区别于已选项 */
+  typeChipAdd: {
+    backgroundColor: '#FFFFFF',
+    borderStyle: 'dashed',
+    borderColor: '#829AB1',
+  },
+  typeChipAddText: { fontSize: 13, fontWeight: '600', color: '#486581' },
+  customRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 },
+  customInput: { flex: 1, marginBottom: 0 },
+  customOkBtn: {
+    backgroundColor: '#102A43',
+    borderRadius: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  customOkText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
+  customCancelBtn: {
+    backgroundColor: '#EDF2F7',
+    borderRadius: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  customCancelText: { color: '#486581', fontSize: 13, fontWeight: '700' },
   deleteBtn: {
     marginTop: 22,
     alignItems: 'center',

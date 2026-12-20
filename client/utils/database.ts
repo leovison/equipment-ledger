@@ -147,6 +147,8 @@ function rowToEquipment(row: Record<string, unknown>): Equipment {
 export interface QueryFilter {
   keyword?: string;
   level?: string;
+  /** 关键词匹配范围：code=仅编码（默认 all），name=仅名称，all=编码/名称/位置等全字段 */
+  field?: 'code' | 'name' | 'all';
   /** 轻量模式：只取列表需要的文本字段，不读 images/videos 大字段（避免一次性撑爆 JS/Java 堆） */
   lite?: boolean;
   /** 分页：本页最大条数（>0 时生效） */
@@ -172,10 +174,19 @@ function buildEquipmentWhere(filter?: QueryFilter): {
 
   if (filter?.keyword?.trim()) {
     const kw = toLikePattern(filter.keyword.trim());
-    conditions.push(
-      '(code LIKE ? ESCAPE \'\\\' OR name LIKE ? ESCAPE \'\\\' OR remark LIKE ? ESCAPE \'\\\' OR body_location LIKE ? ESCAPE \'\\\' OR operator_location LIKE ? ESCAPE \'\\\' OR power_location LIKE ? ESCAPE \'\\\' OR gas_location LIKE ? ESCAPE \'\\\')',
-    );
-    params.push(kw, kw, kw, kw, kw, kw, kw);
+    const field = filter.field ?? 'all';
+    if (field === 'code') {
+      conditions.push('code LIKE ? ESCAPE \'\\\'');
+      params.push(kw);
+    } else if (field === 'name') {
+      conditions.push('name LIKE ? ESCAPE \'\\\'');
+      params.push(kw);
+    } else {
+      conditions.push(
+        '(code LIKE ? ESCAPE \'\\\' OR name LIKE ? ESCAPE \'\\\' OR remark LIKE ? ESCAPE \'\\\' OR body_location LIKE ? ESCAPE \'\\\' OR operator_location LIKE ? ESCAPE \'\\\' OR power_location LIKE ? ESCAPE \'\\\' OR gas_location LIKE ? ESCAPE \'\\\')',
+      );
+      params.push(kw, kw, kw, kw, kw, kw, kw);
+    }
   }
   if (filter?.level?.trim()) {
     conditions.push('level = ?');

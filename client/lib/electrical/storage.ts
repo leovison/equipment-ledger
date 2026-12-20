@@ -71,7 +71,9 @@ function metaFromDevice(d: ElectricalDevice): ElecMeta {
 /** 读取应用数据：EQL equipment 表主体 + ELA meta 电气属性合并 */
 export async function loadAppData(): Promise<AppData> {
   try {
-    const [rows, meta] = await Promise.all([queryEquipment(), loadElaMeta()]);
+    // lite：ELA 只需要编码/名称/位置/备注等文本字段，不读 images/videos 大字段。
+    // 全量 SELECT * 会把每行的图片/视频 JSON 都解析一遍，是表单页/列表页卡顿的主要来源。
+    const [rows, meta] = await Promise.all([queryEquipment({ lite: true }), loadElaMeta()]);
     const devices: ElectricalDevice[] = rows.map((r) => {
       const m = meta[String(r.id)] ?? {};
       return {
