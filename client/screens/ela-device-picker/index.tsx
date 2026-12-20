@@ -19,6 +19,7 @@ import {
   TextInput,
   Alert,
   BackHandler,
+  Keyboard,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Screen } from '../../components/Screen';
@@ -48,9 +49,12 @@ export default function DevicePickerScreen() {
   const [query, setQuery] = useState('');
   const [eqlRows, setEqlRows] = useState<Equipment[]>([]);
   const [elaDevices, setElaDevices] = useState<ElectricalDevice[]>([]);
+  /** 加载失败的真实原因（不再静默吞掉，便于定位数据不连通） */
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  /** 返回上一页（带兜底：无上一屏时回 ELA 列表） */
+  /** 返回上一页（带兜底：无上一屏时回 ELA 列表）；先收起键盘避免 Android 触摸被键盘拦截 */
   const goBack = useCallback(() => {
+    Keyboard.dismiss();
     if (router.canGoBack()) {
       router.back();
     } else {
@@ -68,27 +72,27 @@ export default function DevicePickerScreen() {
   }, [goBack]);
 
   // 加载数据：code 模式加载 EQL 台账全量；upstream/tie 模式加载当前 ELA 设备
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        if (mode === 'code') {
-          const rows = await queryEquipment();
-          if (!cancelled) setEqlRows(rows);
-        } else {
-          const d = await loadAppData();
-          if (!cancelled) setElaDevices(d.devices);
-        }
-      } catch {
-        if (!cancelled) {
-          if (mode === 'code') setEqlRows([]);
-          else setElaDevices([]);
-        }
+  const load = useCallback(async () => {
+    setLoadError(null);
+    try {
+      if (mode === 'code') {
+        const rows = await queryEquipment();
+        setEqlRows(rows);
+      } else {
+        const d = await loadAppData();
+        setElaDevices(d.devices);
       }
-    })();
-    return () => {
-      cancelled = true;
-    };
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setLoadError(msg);
+      if (mode === 'code') setEqlRows([]);
+      else setElaDevices([]);
+    }
+  }, [mode]);
+
+  useEffect(() => {
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode]);
 
   /** 过滤后的候选（内存过滤，与 EQL 首页完全一致：含供电/气源位置字段） */
@@ -183,7 +187,14 @@ export default function DevicePickerScreen() {
 
   return (
     <Screen statusBarStyle="dark" safeAreaEdges={['left', 'right', 'bottom']}>
-      <View style={[styles.page, { paddingTop: insets.top + 10, paddingBottom: insets.bottom + 16 }]}>
+      <View
+        style={[styles.page, { paddingTop: insets.top + 10, paddingBottom: insets.bottom + 16 }]}
+        onStartShouldSetResponder={() => {
+          // Android 键盘弹出后触摸易被键盘层吞掉：任何触摸先收起键盘，但不拦截事件
+          Keyboard.dismiss();
+          return false;
+        }}
+      >
         <View style={styles.header}>
           <Pressable
             style={styles.backButton}
@@ -195,7 +206,6 @@ export default function DevicePickerScreen() {
           <Text style={styles.headerTitle}>{title}</Text>
           <View style={styles.headerSpacer} />
         </View>
-
         <TextInput
           style={styles.search}
           value={query}
@@ -212,20 +222,31 @@ export default function DevicePickerScreen() {
         >
           {candidates.length === 0 ? (
             <View>
-              <Text style={styles.empty}>
-                {mode === 'code'
-                  ? query.trim()
-                    ? '无匹配设备（已搜索编码/名称/位置/备注/供电/气源）'
-                    : '本地 EQL 台账为空（请先在 EQL 页签导入设备清单）'
-                  : `无匹配设备${selfCode ? '（已排除自身）' : ''}`}
-              </Text>
-              {mode === 'code' ? (
-                <Text style={styles.emptyHint}>
-                  当前本地 EQL 台账共 {eqlRows.length} 条
-                  {query.trim() ? `，未找到包含「${query.trim()}」的设备` : ''}。
-                  {'\n'}请确认该编号已通过 EQL 页签的「导入清单」写入本机台账。
-                </Text>
-              ) : null}
+              {loadError ? (
+                <View style={styles.errorBox}>
+                  <Text style={styles.errorText}>数据加载失败：{loadError}</Text>
+                  <Pressable style={styles.retryBtn} onPress={() => void load()}>
+                    <Text style={styles.retryBtnText}>重试</Text>
+                  </Pressable>
+                </View>
+              ) : (
+                <>
+                  <Text style={styles.empty}>
+                    {mode === 'code'
+                      ? query.trim()
+                        ? '无匹配设备（已搜索编码/名称/位置/备注/供电/气源）'
+                        : '本地 EQL 台账为空（请先在 EQL 页签导入设备清单）'
+                      : `无匹配设备${selfCode ? '（已排除自身）' : ''}`}
+                  </Text>
+                  {mode === 'code' ? (
+                    <Text style={styles.emptyHint}>
+                      当前本地 EQL 台账共 {eqlRows.length} 条
+                      {query.trim() ? `，未找到包含「${query.trim()}」的设备` : ''}。
+                      {'\n'}请确认该编号已通过 EQL 页签的「导入清单」写入本机台账。
+                    </Text>
+                  ) : null}
+                </>
+              )}
             </View>
           ) : (
             candidates.map((d) => {
@@ -285,6 +306,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     marginBottom: 12,
+    zIndex: 10,
+    elevation: 10,
   },
   backButton: { paddingVertical: 6, paddingRight: 12, width: 60 },
   backButtonText: { fontSize: 16, color: '#102A43', fontWeight: '700' },
@@ -305,6 +328,25 @@ const styles = StyleSheet.create({
   listContent: { paddingBottom: 16 },
   empty: { textAlign: 'center', color: '#829AB1', fontSize: 13, paddingVertical: 32 },
   emptyHint: { textAlign: 'center', color: '#9FB3C8', fontSize: 12, paddingHorizontal: 24, paddingBottom: 24, lineHeight: 18 },
+  errorBox: {
+    marginTop: 16,
+    marginHorizontal: 8,
+    backgroundColor: '#FDECEA',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#F5B5AC',
+    padding: 14,
+    alignItems: 'center',
+  },
+  errorText: { color: '#C0392B', fontSize: 12, lineHeight: 17, textAlign: 'center' },
+  retryBtn: {
+    marginTop: 10,
+    backgroundColor: '#C0392B',
+    borderRadius: 8,
+    paddingHorizontal: 18,
+    paddingVertical: 8,
+  },
+  retryBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
   item: {
     flexDirection: 'row',
     alignItems: 'center',

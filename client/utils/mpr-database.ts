@@ -1,6 +1,7 @@
 import * as SQLite from 'expo-sqlite';
 import { toLikePattern } from './search';
 import { nowMinute } from './datetime';
+import { getDb } from './database';
 
 /**
  * MPR 台账数据模型（范围 / 定值 / 报警参数记录）
@@ -43,18 +44,23 @@ export interface MprInput {
   videos?: string[];
 }
 
-let mprDb: SQLite.SQLiteDatabase | null = null;
+let mprInitialized = false;
 
+/**
+ * 获取 MPR 台账数据库连接。
+ * 与 EQL 台账（database.ts）共用同一个 equipment.db 数据库实例，
+ * 避免双连接各自持有 SQLiteDatabase 导致表初始化/迁移竞态或连接异常。
+ */
 export function getMprDb(): SQLite.SQLiteDatabase {
-  if (!mprDb) {
-    mprDb = SQLite.openDatabaseSync('equipment.db');
-    initMprTables();
+  const database = getDb();
+  if (!mprInitialized) {
+    mprInitialized = true;
+    initMprTables(database);
   }
-  return mprDb;
+  return database;
 }
 
-function initMprTables(): void {
-  const database = mprDb!;
+function initMprTables(database: SQLite.SQLiteDatabase): void {
   database.execSync(`
     CREATE TABLE IF NOT EXISTS mpr (
       id INTEGER PRIMARY KEY AUTOINCREMENT,

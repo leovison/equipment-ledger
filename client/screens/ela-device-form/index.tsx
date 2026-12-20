@@ -21,8 +21,6 @@ import {
   TextInput,
   Alert,
   Keyboard,
-  KeyboardAvoidingView,
-  Platform,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect } from 'expo-router';
@@ -386,11 +384,14 @@ export default function DeviceFormScreen() {
 
   return (
     <Screen statusBarStyle="dark" safeAreaEdges={['left', 'right', 'bottom']}>
-      <KeyboardAvoidingView
-        style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      >
-        <View style={[styles.page, { paddingTop: insets.top + 10, paddingBottom: insets.bottom + 16 }]}>
+        <View
+          style={[styles.page, { paddingTop: insets.top + 10, paddingBottom: insets.bottom + 16 }]}
+          onStartShouldSetResponder={() => {
+            // Android 键盘弹出后触摸易被键盘层吞掉：任何触摸先收起键盘，但不拦截事件
+            Keyboard.dismiss();
+            return false;
+          }}
+        >
           <View style={styles.header}>
             <Pressable
               style={styles.backButton}
@@ -412,7 +413,7 @@ export default function DeviceFormScreen() {
           ) : (
             <ScrollView
               contentContainerStyle={styles.form}
-              keyboardShouldPersistTaps="handled"
+              keyboardShouldPersistTaps="always"
             >
               <Text style={styles.label}>编码 *{codeLocked ? '（已锁定，来自台账）' : ''}</Text>
               <View style={styles.upstreamRow}>
@@ -604,7 +605,6 @@ export default function DeviceFormScreen() {
             </ScrollView>
           )}
         </View>
-      </KeyboardAvoidingView>
     </Screen>
   );
 }
