@@ -2,14 +2,14 @@
  * 电气负载分析与显示系统 - 数据源（EQL 数据库 + ELA 电气扩展 meta）
  *
  * 数据源策略：ELA 直接引用/调用 EQL 的数据。
- * - 设备主体（编码/名称/位置/备注）实时读 EQL equipment 表（queryEquipment），
+ * - 设备主体（编码/名称/位置/备注）读 EQL equipment 表（queryEquipmentByIds，按 meta 登记的 id 批量取），
  *   新增/编辑/删除通过 createEquipment/updateEquipment/deleteEquipment 写回 EQL。
  * - EQL 表没有电气属性（类型/电压等级/柜号/上游/坐标/投运/处置/联络），
  *   这些扩展属性按 EQL 记录 id 存 AsyncStorage meta（ela_elec_meta_v1），
  *   由 loadAppData 合并、saveAppData 持久化。
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { queryEquipment } from '../../utils/database';
+import { queryEquipmentByIds } from '../../utils/database';
 import type { AppData, DeviceType, ElectricalDevice, VoltageLevel } from './types';
 
 const META_KEY = 'ela_elec_meta_v1';
@@ -68,15 +68,30 @@ function metaFromDevice(d: ElectricalDevice): ElecMeta {
   };
 }
 
-/** 读取应用数据：EQL equipment 表主体 + ELA meta 电气属性合并 */
+/**
+ * 读取应用数据：EQL equipment 表主体 + ELA meta 电气属性合并。
+ *
+ * 只加载 ELA 自己管理的设备（meta 里登记过的 id），按 id 批量取主体字段。
+ * 不能读整张 EQL 表：台账可能有 20 万条以上，全表读取会让页面长时间卡在加载中。
+ */
 export async function loadAppData(): Promise<AppData> {
   try {
-    // lite：ELA 只需要编码/名称/位置/备注等文本字段，不读 images/videos 大字段。
-    // 全量 SELECT * 会把每行的图片/视频 JSON 都解析一遍，是表单页/列表页卡顿的主要来源。
-    const [rows, meta] = await Promise.all([queryEquipment({ lite: true }), loadElaMeta()]);
-    const devices: ElectricalDevice[] = rows.map((r) => {
-      const m = meta[String(r.id)] ?? {};
-      return {
+    const meta = await loadElaMeta();
+    const ids = Object.keys(meta)
+      .map((k) => Number(k))
+      .filter((n) => Number.isFinite(n) && n > 0);
+    if (ids.length === 0) {
+      return { devices: [], updatedAt: new Date().toISOString() };
+    }
+    const rows = await queryEquipmentByIds(ids, true);
+    const byId = new Map(rows.map((r) => [String(r.id), r]));
+    const devices: ElectricalDevice[] = [];
+    for (const key of Object.keys(meta)) {
+      const r = byId.get(key);
+      // EQL 里已删除的设备：meta 残留直接跳过
+      if (!r) continue;
+      const m = meta[key] ?? {};
+      devices.push({
         id: String(r.id),
         code: r.code,
         name: r.name,
@@ -93,8 +108,8 @@ export async function loadAppData(): Promise<AppData> {
         orientation: m.orientation,
         tieConnections: m.tieConnections,
         disposal: m.disposal,
-      };
-    });
+      });
+    }
     return { devices, updatedAt: new Date().toISOString() };
   } catch (e) {
     console.warn('[storage] load failed, empty devices', e);

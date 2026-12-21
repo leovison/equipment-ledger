@@ -83,6 +83,15 @@ function initTables(): void {
     CREATE INDEX IF NOT EXISTS idx_equipment_code ON equipment(code);
     CREATE INDEX IF NOT EXISTS idx_equipment_seq ON equipment(seq);
   `);
+  // 升版增量：按修改时间倒序索引。台账可能有 20 万条以上，
+  // 没有索引时每次「按修改时间倒序取一页」都要全表排序，表现为列表长时间加载不出来。
+  try {
+    database.execSync(
+      'CREATE INDEX IF NOT EXISTS idx_equipment_updated_at ON equipment(updated_at DESC, created_at DESC, id DESC)',
+    );
+  } catch {
+    // 建索引失败不阻塞启动，查询仍可用（只是慢一些）
+  }
   // 升版增量：编码作为唯一识别码，增加唯一索引（兼容旧数据存在重复编码的情况，不删数据、不重建表）
   try {
     database.execSync('CREATE UNIQUE INDEX IF NOT EXISTS idx_equipment_code_unique ON equipment(code)');
@@ -155,6 +164,10 @@ export interface QueryFilter {
   limit?: number;
   /** 分页：偏移量 */
   offset?: number;
+  /** 只取修改时间不早于该值的记录（ISO 分钟串，与 updated_at 同格式） */
+  updatedAfter?: string;
+  /** 编码首字符筛选（EQL 首页 0/1/2/9 标签） */
+  codeFirstChar?: string;
 }
 
 /**
@@ -192,6 +205,14 @@ function buildEquipmentWhere(filter?: QueryFilter): {
     conditions.push('level = ?');
     params.push(filter.level.trim());
   }
+  if (filter?.updatedAfter?.trim()) {
+    conditions.push('updated_at >= ?');
+    params.push(filter.updatedAfter.trim());
+  }
+  if (filter?.codeFirstChar?.trim()) {
+    conditions.push('substr(code, 1, 1) = ?');
+    params.push(filter.codeFirstChar.trim());
+  }
 
   const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
   return { where, params };
@@ -222,8 +243,32 @@ export async function queryEquipment(filter?: QueryFilter): Promise<Equipment[]>
   return rows.map(rowToEquipment);
 }
 
-/** 统计满足条件的设备条数（与 queryEquipment 过滤条件一致） */
-export async function countEquipment(filter?: QueryFilter): Promise<number> {
+/**
+ * 按 id 批量查询设备（分块 IN 查询，默认只取轻量文本字段）。
+ *
+ * ELA 只关心自己管理的设备（meta 里登记过的 id），用它替代全表扫描：
+ * 台账可能有 20 万条以上，全表读取会长时间阻塞甚至把 JS/Java 堆打满。
+ */
+export async function queryEquipmentByIds(ids: number[], lite = true): Promise<Equipment[]> {
+  const database = getDb();
+  const clean = ids.filter((n) => Number.isFinite(n) && n > 0);
+  if (clean.length === 0) return [];
+  const columns = lite ? LITE_COLUMNS : '*';
+  const CHUNK = 200;
+  const out: Equipment[] = [];
+  for (let i = 0; i < clean.length; i += CHUNK) {
+    const chunk = clean.slice(i, i + CHUNK);
+    const placeholders = chunk.map(() => '?').join(',');
+    const rows = await database.getAllAsync<Record<string, unknown>>(
+      `SELECT ${columns} FROM equipment WHERE id IN (${placeholders})`,
+      chunk,
+    );
+    for (const row of rows) out.push(rowToEquipment(row));
+  }
+  return out;
+}
+
+/** 统计满足条件的设备条数（与 queryEquipment 过滤条件一致） */export async function countEquipment(filter?: QueryFilter): Promise<number> {
   const database = getDb();
   const { where, params } = buildEquipmentWhere(filter);
   const row = await database.getFirstAsync<{ c: number }>(
@@ -242,8 +287,30 @@ export async function getEquipmentById(id: number): Promise<Equipment | null> {
   return row ? rowToEquipment(row) : null;
 }
 
-export async function getEquipmentByCode(code: string): Promise<Equipment | null> {
+/**
+ * 按编码批量取记录 id（导入后建立「编码 → EQL id」映射，用于写 ELA 扩展属性）。
+ * 分块 IN 查询，避免逐条查询在无唯一索引时退化成全表扫描。
+ */
+export async function getEquipmentIdsByCodes(codes: string[]): Promise<Map<string, number>> {
   const database = getDb();
+  const clean = Array.from(new Set(codes.map((c) => c.trim()).filter(Boolean)));
+  const map = new Map<string, number>();
+  const CHUNK = 300;
+  for (let i = 0; i < clean.length; i += CHUNK) {
+    const chunk = clean.slice(i, i + CHUNK);
+    const placeholders = chunk.map(() => '?').join(',');
+    const rows = await database.getAllAsync<{ id: number; code: string }>(
+      `SELECT id, code FROM equipment WHERE code IN (${placeholders})`,
+      chunk,
+    );
+    for (const r of rows) {
+      if (r?.code) map.set(String(r.code).trim(), Number(r.id));
+    }
+  }
+  return map;
+}
+
+export async function getEquipmentByCode(code: string): Promise<Equipment | null> {  const database = getDb();
   const trimmed = code.trim();
   if (!trimmed) return null;
   const row = await database.getFirstAsync<Record<string, unknown>>(
