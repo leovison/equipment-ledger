@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { View, Text, FlatList, Pressable, ScrollView, RefreshControl } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from 'expo-router';
@@ -10,9 +10,8 @@ import { Screen } from '@/components/Screen';
 import { NUCLEAR_BLUE } from '@/components/NuclearHeader';
 import { MediaThumb } from '@/components/MediaThumb';
 import { Button, Chip, SearchField } from '@/heroui';
-import { Equipment, queryEquipment } from '@/utils/database';
+import { countEquipment, Equipment, queryEquipment } from '@/utils/database';
 import { formatModTime } from '@/utils/datetime';
-import { matchesKeyword } from '@/utils/search';
 import { exportTableToCsv, shareFile, makeExportFileName } from '@/utils/export';
 import { buildAttachments, attachmentIndex } from '@/utils/attachment';
 import { useSafeRouter } from '@/hooks/useSafeRouter';
@@ -190,40 +189,50 @@ export default function HomePage() {
     return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
   }, []);
 
+  // 搜索词防抖：台账可能有 20 万条以上，每次按键都跑一次模糊查询会把 UI 拖死
+  const [debouncedKeyword, setDebouncedKeyword] = useState('');
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedKeyword(keyword.trim()), 300);
+    return () => clearTimeout(t);
+  }, [keyword]);
+
+  const isSearching = Boolean(debouncedKeyword) || Boolean(codeFilter);
+  const totalRef = useRef(0);
+  const [totalCount, setTotalCount] = useState(0);
+
   const load = useCallback(async () => {
-    const list = await queryEquipment();
-    setItems(list);
-    setLoading(false);
-  }, []);
+    try {
+      // 过滤和排序都放在 SQL 侧，并且限制返回条数：
+      // 旧实现 queryEquipment() 无上限，会把整张台账（含图片/视频 JSON）读进内存，数据量大时首页长时间卡住。
+      const list = await queryEquipment({
+        keyword: debouncedKeyword || undefined,
+        codeFirstChar: codeFilter || undefined,
+        updatedAfter: isSearching ? undefined : recentCutoffStr,
+        limit: 500,
+      });
+      setItems(list);
+      // 台账总条数只需统计一次（顺序执行，避免同一连接上并发查询互相阻塞）
+      if (totalRef.current === 0) {
+        const c = await countEquipment();
+        totalRef.current = c;
+        setTotalCount(c);
+      }
+    } catch (e) {
+      console.warn('[home] load failed', e);
+      Toast.show({ type: 'error', text1: '加载失败，请下拉重试', position: 'bottom' });
+    } finally {
+      setLoading(false);
+    }
+  }, [debouncedKeyword, codeFilter, isSearching, recentCutoffStr]);
 
   useFocusEffect(
     useCallback(() => {
-      load();
+      void load();
     }, [load]),
   );
 
-  const filtered = useMemo(() => {
-    const kw = keyword.trim();
-    // 有搜索词或编码筛选时视为查询模式：显示全部匹配条目（不受时间限制）
-    const isSearching = Boolean(kw) || Boolean(codeFilter);
-    return items.filter((item) => {
-      if (codeFilter) {
-        const first = item.code?.trim().charAt(0) ?? '';
-        if (first !== codeFilter) return false;
-      }
-      if (!kw) {
-        // 默认视图：仅显示最近一个月内修改过的设备
-        if (!isSearching) {
-          if (!item.updated_at || item.updated_at < recentCutoffStr) return false;
-        }
-        return true;
-      }
-      return matchesKeyword(
-        [item.code, item.name, item.remark, item.body_location, item.operator_location, item.power_location, item.gas_location],
-        kw,
-      );
-    });
-  }, [items, keyword, codeFilter, recentCutoffStr]);
+  // 过滤已在 SQL 侧完成，这里不再做全量 JS 过滤
+  const filtered = items;
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -357,8 +366,8 @@ export default function HomePage() {
           {loading
             ? '加载中…'
             : keyword || codeFilter
-              ? `共 ${filtered.length} 条记录`
-              : `最近${RECENT_DAYS}天修改 ${filtered.length} 条 · 台账共 ${items.length} 条`}
+              ? `共 ${filtered.length} 条记录${filtered.length >= 500 ? '（仅显示前 500 条，请细化关键词）' : ''}`
+              : `最近${RECENT_DAYS}天修改 ${filtered.length} 条 · 台账共 ${totalCount} 条`}
         </Text>
       </View>
 

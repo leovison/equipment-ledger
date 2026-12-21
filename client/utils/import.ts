@@ -137,7 +137,7 @@ function mapRows(rows: Record<string, unknown>[], rawHeaders: string[]): Equipme
  * - content:// 等非 file:// URI 先复制到应用缓存再读取（部分 Android 文件提供器返回 content URI）
  * - 读取结果为空时抛出可操作的错误
  */
-async function readFileBase64(uri: string, fileName: string): Promise<string> {
+export async function readFileBase64(uri: string, fileName: string): Promise<string> {
   let targetUri = uri;
   if (!targetUri.startsWith('file://')) {
     const cacheDir = `${FileSystem.cacheDirectory}import/`;

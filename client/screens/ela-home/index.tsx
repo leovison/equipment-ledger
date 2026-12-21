@@ -13,7 +13,6 @@ import {
   StyleSheet,
   Alert,
   Pressable,
-  Modal,
   TextInput,
 } from 'react-native';
 import { ScrollView, Gesture, GestureDetector } from 'react-native-gesture-handler';
@@ -21,6 +20,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useWindowDimensions } from 'react-native';
 import { useFocusEffect } from 'expo-router';
+import Constants from 'expo-constants';
 import { Screen } from '../../components/Screen';
 import { TopologyView, type TopologyViewHandle, type ScrollState } from '../../components/TopologyView';
 import { useSafeRouter } from '../../hooks/useSafeRouter';
@@ -41,13 +41,12 @@ export default function HomeScreen() {
   const router = useSafeRouter();
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
-  // 拓扑图可视高度：屏幕高度减去顶部状态栏/标题与底部留白，用于初始 fit 全部图形
-  const viewH = Math.max(200, windowHeight - insets.top - 150);
+  // 拓扑图可视高度：屏幕高度减去顶部 header/搜索框/电压标签与底部留白，用于初始 fit 全部图形
+  const viewH = Math.max(200, windowHeight - insets.top - 210);
   const topoRef = useRef<TopologyViewHandle>(null);
   const [data, setData] = useState<AppData | null>(null);
   const [level, setLevel] = useState<VoltageLevel>('10kV');
   const [panMode, setPanMode] = useState(false);
-  const [searchVisible, setSearchVisible] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
   const load = useCallback(async () => {
@@ -200,23 +199,81 @@ export default function HomeScreen() {
     [energized, router, togglePower],
   );
 
-  /** 选中搜索结果：关闭弹窗，定位并高亮设备 */
-  const handleSearchSelect = useCallback(
-    (device: ElectricalDevice) => {
-      setSearchVisible(false);
-      setSearchQuery('');
-      // 等待弹窗关闭后执行定位（避免 Modal 遮挡首帧动画）
-      setTimeout(() => {
-        topoRef.current?.focusDevice(device.id);
-      }, 250);
-    },
-    [],
-  );
+  /** 选中搜索结果：清空搜索框，定位并高亮设备 */
+  const handleSearchSelect = useCallback((device: ElectricalDevice) => {
+    setSearchQuery('');
+    topoRef.current?.focusDevice(device.id);
+  }, []);
 
   return (
     <Screen statusBarStyle="dark" safeAreaEdges={['left', 'right', 'bottom']}>
-      {/* 10kV/400V 标签：置顶固定，不随拓扑图滚动 */}
-      <View style={[styles.tabs, { paddingTop: insets.top + 12 }]}>
+      {/* 顶部工具栏：与 EQL 首页一致的蓝色 header（标题+版本号+操作图标）+ 内联搜索框 */}
+      <View style={[styles.header, { paddingTop: insets.top + 10 }]}>
+        <View style={styles.headerTop}>
+          <View style={styles.headerBrand}>
+            <Ionicons name="flash" size={20} color="#FFFFFF" />
+            <Text style={styles.headerTitle}>ELA</Text>
+            <Text style={styles.headerVersion}>v{Constants.expoConfig?.version ?? ''}</Text>
+          </View>
+          <View style={styles.headerActions}>
+            <Pressable style={styles.headerIcon} onPress={() => router.push('/ela-manage', {})} hitSlop={8}>
+              <Ionicons name="cloud-download-outline" size={22} color="#FFFFFF" />
+            </Pressable>
+            <Pressable style={styles.headerIcon} onPress={() => router.push('/ela-import-data', {})} hitSlop={8}>
+              <Ionicons name="cloud-upload-outline" size={22} color="#FFFFFF" />
+            </Pressable>
+            <Pressable style={styles.headerIcon} onPress={() => router.push('/ela-edit', {})} hitSlop={8}>
+              <Ionicons name="list-outline" size={22} color="#FFFFFF" />
+            </Pressable>
+            <Pressable
+              style={styles.headerIcon}
+              onPress={() => router.push('/ela-device-form', { add: '1' })}
+              hitSlop={8}
+            >
+              <Ionicons name="add-circle-outline" size={24} color="#FFFFFF" />
+            </Pressable>
+          </View>
+        </View>
+
+        {/* 内联搜索：输入即匹配当前电压等级设备，点结果定位并高亮 */}
+        <View style={styles.searchBox}>
+          <Ionicons name="search" size={16} color="#9FB3C8" />
+          <TextInput
+            style={styles.searchInput}
+            value={searchQuery}
+            onChangeText={setSearchQuery}
+            placeholder={`搜索${level}设备编码或名称`}
+            placeholderTextColor="#9FB3C8"
+            returnKeyType="search"
+          />
+          {searchQuery ? (
+            <Pressable onPress={() => setSearchQuery('')} hitSlop={8}>
+              <Ionicons name="close-circle" size={16} color="#9FB3C8" />
+            </Pressable>
+          ) : null}
+        </View>
+
+        {searchQuery.trim() ? (
+          <View style={styles.searchDrop}>
+            {searchResults.length === 0 ? (
+              <Text style={styles.searchDropEmpty}>当前 {level} 未找到匹配设备</Text>
+            ) : (
+              searchResults.slice(0, 6).map((d) => (
+                <Pressable key={d.id} style={styles.searchDropItem} onPress={() => handleSearchSelect(d)}>
+                  <Text style={styles.searchDropCode}>{d.code}</Text>
+                  <Text style={styles.searchDropName} numberOfLines={1}>
+                    {d.name}
+                  </Text>
+                  <Text style={styles.searchDropType}>{DEVICE_TYPE_NAMES[d.type]}</Text>
+                </Pressable>
+              ))
+            )}
+          </View>
+        ) : null}
+      </View>
+
+      {/* 电压等级标签 + 带电/失电统计：置顶固定，不随拓扑图滚动 */}
+      <View style={styles.tabs}>
         {(['10kV', '400V', '220kV', '220V', '48V'] as VoltageLevel[]).map((lv) => (
           <Pressable
             key={lv}
@@ -268,14 +325,8 @@ export default function HomeScreen() {
         </View>
       </View>
 
-      {/* 悬浮控制按钮：管理 / 搜索 / 缩放 / 复位 / 手形，不随拓扑图滚动 */}
-      <View style={[styles.floatControls, { top: insets.top + 62 }]}>
-        <Pressable style={styles.floatBtn} onPress={() => router.push('/ela-manage', {})}>
-          <Text style={styles.floatBtnText}>管理</Text>
-        </Pressable>
-        <Pressable style={styles.floatBtn} onPress={() => setSearchVisible(true)}>
-          <Ionicons name="search" size={18} color="#FFFFFF" />
-        </Pressable>
+      {/* 悬浮控制按钮：缩放 / 复位 / 手形，不随拓扑图滚动 */}
+      <View style={[styles.floatControls, { top: insets.top + 152 }]}>
         <Pressable style={styles.floatBtn} onPress={() => topoRef.current?.zoomIn()}>
           <Text style={styles.floatBtnText}>＋</Text>
         </Pressable>
@@ -293,54 +344,6 @@ export default function HomeScreen() {
           <Ionicons name="hand-left" size={18} color={panMode ? '#102A43' : '#FFFFFF'} />
         </Pressable>
       </View>
-
-      {/* 设备搜索弹窗 */}
-      <Modal
-        visible={searchVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setSearchVisible(false)}
-      >
-        <View style={styles.searchRoot}>
-          <View style={styles.searchCard}>
-            <View style={styles.searchHeader}>
-              <TextInput
-                style={styles.searchInput}
-                value={searchQuery}
-                onChangeText={setSearchQuery}
-                placeholder={`搜索${level}设备编码或名称`}
-                placeholderTextColor="#9FB3C8"
-                autoFocus
-                returnKeyType="search"
-              />
-              <Pressable style={styles.searchCloseBtn} onPress={() => setSearchVisible(false)}>
-                <Text style={styles.searchCloseText}>取消</Text>
-              </Pressable>
-            </View>
-            {searchQuery.trim() === '' ? (
-              <Text style={styles.searchEmpty}>输入设备编码或名称开始搜索</Text>
-            ) : searchResults.length === 0 ? (
-              <Text style={styles.searchEmpty}>未找到匹配设备</Text>
-            ) : (
-              <ScrollView style={styles.searchList} keyboardShouldPersistTaps="handled">
-                {searchResults.map((d) => (
-                  <Pressable
-                    key={d.id}
-                    style={styles.searchItem}
-                    onPress={() => handleSearchSelect(d)}
-                  >
-                    <View style={styles.searchItemMain}>
-                      <Text style={styles.searchItemCode}>{d.code}</Text>
-                      <Text style={styles.searchItemName} numberOfLines={1}>{d.name}</Text>
-                    </View>
-                    <Text style={styles.searchItemType}>{DEVICE_TYPE_NAMES[d.type]}</Text>
-                  </Pressable>
-                ))}
-              </ScrollView>
-            )}
-          </View>
-        </View>
-      </Modal>
     </Screen>
   );
 }
@@ -423,69 +426,59 @@ const styles = StyleSheet.create({
     borderRadius: 2,
     backgroundColor: 'rgba(38, 50, 56, 0.5)',
   },
-  searchRoot: {
-    flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.45)',
-    justifyContent: 'flex-start',
-    paddingTop: 60,
-    paddingHorizontal: 20,
+  header: {
+    backgroundColor: '#1565C0',
+    paddingHorizontal: 16,
+    paddingBottom: 12,
+    borderBottomLeftRadius: 18,
+    borderBottomRightRadius: 18,
   },
-  searchCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 16,
-    padding: 14,
-    maxHeight: '70%',
-  },
-  searchHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  searchInput: {
-    flex: 1,
-    height: 40,
-    borderRadius: 10,
-    backgroundColor: '#F0F4F8',
-    borderWidth: 1,
-    borderColor: '#D9E2EC',
-    paddingHorizontal: 12,
-    fontSize: 14,
-    color: '#102A43',
-  },
-  searchCloseBtn: {
-    paddingHorizontal: 6,
-    paddingVertical: 6,
-  },
-  searchCloseText: { fontSize: 14, color: '#1565C0', fontWeight: '700' },
-  searchEmpty: {
-    fontSize: 13,
-    color: '#829AB1',
-    textAlign: 'center',
-    paddingVertical: 28,
-  },
-  searchList: {
-    marginTop: 10,
-    maxHeight: 320,
-  },
-  searchItem: {
+  headerTop: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: '#F7FAFC',
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    marginBottom: 6,
   },
-  searchItemMain: { flex: 1, paddingRight: 8 },
-  searchItemCode: { fontSize: 14, fontWeight: '800', color: '#102A43' },
-  searchItemName: { fontSize: 12, color: '#486581', marginTop: 2 },
-  searchItemType: {
+  headerBrand: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  headerTitle: { fontSize: 22, fontWeight: '800', color: '#FFFFFF', letterSpacing: 1 },
+  headerVersion: { fontSize: 11, color: 'rgba(255,255,255,0.75)', marginTop: 4 },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 16 },
+  headerIcon: { padding: 2 },
+  searchBox: {
+    marginTop: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    height: 40,
+  },
+  searchInput: { flex: 1, fontSize: 14, color: '#102A43', padding: 0 },
+  searchDrop: {
+    marginTop: 8,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 12,
+    paddingVertical: 4,
+    borderWidth: 1,
+    borderColor: '#D9E2EC',
+  },
+  searchDropEmpty: { fontSize: 13, color: '#829AB1', textAlign: 'center', paddingVertical: 14 },
+  searchDropItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+  },
+  searchDropCode: { fontSize: 14, fontWeight: '800', color: '#102A43' },
+  searchDropName: { flex: 1, fontSize: 12, color: '#486581' },
+  searchDropType: {
     fontSize: 11,
     color: '#829AB1',
     backgroundColor: '#E4EAF0',
     borderRadius: 6,
     paddingHorizontal: 6,
     paddingVertical: 2,
+    overflow: 'hidden',
   },
 });
