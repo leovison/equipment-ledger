@@ -42,6 +42,8 @@ const clampPct = (v: number): number => (Number.isFinite(v) ? Math.min(200, Math
 
 /** 像素→百分比换算系数兜底：画布尺寸异常（0 或负数）时避免出现 Infinity/NaN 坐标 */
 const safeK = (span: number, pixels: number): number => {
+  // 该函数会在手势 worklet（UI 线程）中被调用，必须声明为 worklet，否则 UI 线程调用普通 JS 函数会直接崩溃
+  'worklet';
   if (!Number.isFinite(span) || !Number.isFinite(pixels) || pixels <= 1) return 0;
   const k = span / pixels;
   if (!Number.isFinite(k)) return 0;
@@ -668,25 +670,33 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
   const edgeShiftDraftRef = useRef<{ key: string; shift: number } | null>(null);
   /** 拖动把手时的起始偏移（已保存的偏移量） */
   const edgeShiftBaseRef = useRef(0);
+  /** worklet 侧的选中连线 / 起始偏移 / 拖动中偏移镜像（手势对象身份稳定，不能读 ref） */
+  const selectedEdgeSV = useSharedValue<string | null>(null);
+  const edgeShiftBaseSV = useSharedValue(0);
+  const edgeShiftDraftSV = useSharedValue<{ key: string; shift: number } | null>(null);
   /** 整体移动：按下瞬间记录全部设备基准坐标 */
   const groupBaseRef = useRef<Record<string, { x: number; y: number }> | null>(null);
 
   useEffect(() => {
     selectedEdgeRef.current = selectedEdge;
-  }, [selectedEdge]);
+    selectedEdgeSV.value = selectedEdge;
+  }, [selectedEdge, selectedEdgeSV]);
   useEffect(() => {
     edgeShiftDraftRef.current = edgeShiftDraft;
-  }, [edgeShiftDraft]);
+    edgeShiftDraftSV.value = edgeShiftDraft;
+  }, [edgeShiftDraft, edgeShiftDraftSV]);
 
   /** 选中/取消选中一条连线（Visio 式：点连线选中，再点取消） */
   const selectEdge = useCallback(
     (key: string) => {
       const [fromCode, toCode] = key.split('->');
       const to = devices.find((d) => d.code === toCode);
-      edgeShiftBaseRef.current = to?.edgeShifts?.[fromCode] ?? 0;
+      const base = to?.edgeShifts?.[fromCode] ?? 0;
+      edgeShiftBaseRef.current = base;
+      edgeShiftBaseSV.value = base;
       setSelectedEdge((prev) => (prev === key ? null : key));
     },
-    [devices],
+    [devices, edgeShiftBaseSV],
   );
 
   /** 提交连线中段偏移 */
@@ -765,15 +775,16 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
   const pinch = useMemo(
     () =>
       Gesture.Pinch()
-        // 拖动设备期间禁用双指手势，避免与设备拖动指令冲突
-        .enabled(!draggingDeviceId)
         .onStart((e) => {
+          // 拖动设备期间忽略双指缩放（不重建手势，只在 worklet 内判断）
+          if (dragActiveSV.value) return;
           zoomVisible.value = 1;
           runOnJS(setZoomActive)(true);
           // 记录双指起点：以当前平移为基准，后续按 focal 位移更新（双指可移动画面）
           pinchBase.value = { tx: tx.value, ty: ty.value, fx: e.focalX, fy: e.focalY };
         })
         .onUpdate((e) => {
+          if (dragActiveSV.value) return;
           const s0 = savedScale.value;
           const newScale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, s0 * e.scale));
           const k = newScale / s0;
@@ -790,7 +801,7 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
           savedTx.value = tx.value;
           savedTy.value = ty.value;
         }),
-    [scale, savedScale, tx, ty, savedTx, savedTy, zoomVisible, pinchBase, width, height, clampTxTy, draggingDeviceId],
+    [scale, savedScale, tx, ty, savedTx, savedTy, zoomVisible, pinchBase, clampTxTy, dragActiveSV],
   );
 
   /**
@@ -818,6 +829,56 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
     [devices, onDevicePress],
   );
 
+  // ==================== 手势稳定性保障（拖动闪退的根因修复） ====================
+  // RNGH 在 GestureDetector 已挂载期间替换 gesture 对象会重新绑定原生手势；
+  // 若此时正有手势处于激活状态，Android 原生层会直接崩溃。
+  // 因此所有手势对象必须"身份稳定"：useMemo 依赖只允许 sharedValue 和身份稳定的回调；
+  // 任何会随拖动变化的 React state（draggingDeviceId / groupMove / viewMode 等）
+  // 一律镜像进 sharedValue，在 worklet 里读取，绝不出现在依赖数组中。
+  const viewModeSV = useSharedValue(0);
+  const groupMoveSV = useSharedValue(0);
+  const draggingIdSV = useSharedValue<string | null>(null);
+
+  useEffect(() => {
+    viewModeSV.value = viewMode === 'pan' ? 1 : 0;
+  }, [viewMode, viewModeSV]);
+  useEffect(() => {
+    groupMoveSV.value = groupMove ? 1 : 0;
+  }, [groupMove, groupMoveSV]);
+
+  /** 稳定回调桥：worklet 里 runOnJS 的函数必须身份不变，内部再转发到最新实现 */
+  const jsBridge = useRef({
+    updateDrag,
+    commitDrag,
+    handleTapCandidate,
+    beginGroupDrag,
+    updateGroupDrag,
+    commitGroupDrag,
+    commitEdgeShift,
+  });
+  jsBridge.current = {
+    updateDrag,
+    commitDrag,
+    handleTapCandidate,
+    beginGroupDrag,
+    updateGroupDrag,
+    commitGroupDrag,
+    commitEdgeShift,
+  };
+  const jsUpdateDrag = useCallback((id: string, x: number, y: number) => jsBridge.current.updateDrag(id, x, y), []);
+  const jsCommitDrag = useCallback((id: string, x: number, y: number) => jsBridge.current.commitDrag(id, x, y), []);
+  const jsTap = useCallback((id: string) => jsBridge.current.handleTapCandidate(id), []);
+  const jsBeginGroupDrag = useCallback(() => jsBridge.current.beginGroupDrag(), []);
+  const jsUpdateGroupDrag = useCallback(
+    (dx: number, dy: number) => jsBridge.current.updateGroupDrag(dx, dy),
+    [],
+  );
+  const jsCommitGroupDrag = useCallback(() => jsBridge.current.commitGroupDrag(), []);
+  const jsCommitEdgeShift = useCallback(
+    (key: string, shift: number) => jsBridge.current.commitEdgeShift(key, shift),
+    [],
+  );
+
   /**
    * 设备拖动（Visio 式：按下即拖，松手落位）——每设备独立手势层：
    * - 每个设备一个独立 Pan 手势 + 独立 GestureDetector，挂在该设备的透明命中 View 上；
@@ -834,68 +895,94 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
    */
   const deviceGestures = useMemo(() => {
     return devices.map((d) => {
+      const id = d.id;
+      const x0 = d.x;
+      const y0 = d.y;
       return Gesture.Pan()
         .maxPointers(1)
         .minDistance(0)
         .onTouchesDown((_e, manager) => {
-          if (viewMode === 'pan') {
-            manager.fail();
+          if (viewModeSV.value === 1) {
+            if (manager && typeof manager.fail === 'function') manager.fail();
             return;
           }
-          const pos = dragOverridesRef.current[d.id] ?? { x: d.x, y: d.y };
-          dragSV.value = { id: d.id, x0: pos.x, y0: pos.y };
-          if (groupMove) runOnJS(beginGroupDrag)();
-          manager.activate();
+          dragSV.value = { id, x0, y0 };
+          if (groupMoveSV.value === 1) runOnJS(jsBeginGroupDrag)();
+          if (manager && typeof manager.activate === 'function') manager.activate();
         })
         .onStart(() => {
           dragActiveSV.value = true;
         })
         .onUpdate((e) => {
           const st = dragSV.value;
-          if (!st || st.id !== d.id) return;
+          if (!st || st.id !== id) return;
           const dist = Math.abs(e.translationX) + Math.abs(e.translationY);
           if (dist < TAP_DRAG_THRESHOLD) return;
-          runOnJS(setDraggingDeviceId)(d.id);
+          // 只在首次越过阈值时回主线程改 state，避免每帧 runOnJS 造成抖动
+          if (draggingIdSV.value !== id) {
+            draggingIdSV.value = id;
+            runOnJS(setDraggingDeviceId)(id);
+          }
           const kx = safeK(maxX - minX, width - X_PAD * 2);
           const ky = safeK(maxY - minY, height - TOP_PAD * 2);
-          if (groupMove) {
+          if (groupMoveSV.value === 1) {
             // 全选整体移动：所有设备同步平移（保持相对位置）
-            runOnJS(updateGroupDrag)(e.translationX * kx, e.translationY * ky);
+            runOnJS(jsUpdateGroupDrag)(e.translationX * kx, e.translationY * ky);
             return;
           }
           const nx = Math.round((st.x0 + e.translationX * kx) / GRID) * GRID;
           const ny = Math.round((st.y0 + e.translationY * ky) / GRID) * GRID;
-          runOnJS(updateDrag)(d.id, nx, ny);
+          runOnJS(jsUpdateDrag)(id, nx, ny);
         })
         .onEnd((e) => {
           const st = dragSV.value;
-          if (!st || st.id !== d.id) return;
+          if (!st || st.id !== id) return;
           const dist = Math.abs(e.translationX) + Math.abs(e.translationY);
           if (dist < TAP_DRAG_THRESHOLD) {
-            runOnJS(handleTapCandidate)(d.id);
-          } else if (groupMove) {
-            runOnJS(commitGroupDrag)();
+            runOnJS(jsTap)(id);
+          } else if (groupMoveSV.value === 1) {
+            runOnJS(jsCommitGroupDrag)();
           } else {
             const kx = safeK(maxX - minX, width - X_PAD * 2);
             const ky = safeK(maxY - minY, height - TOP_PAD * 2);
             const nx = Math.round((st.x0 + e.translationX * kx) / GRID) * GRID;
             const ny = Math.round((st.y0 + e.translationY * ky) / GRID) * GRID;
-            runOnJS(commitDrag)(d.id, nx, ny);
+            runOnJS(jsCommitDrag)(id, nx, ny);
           }
           dragSV.value = null;
         })
         .onFinalize((_e, success) => {
           // 手势未激活（纯点击无位移，onEnd 不触发）：补发点击候选参与双击检测
           const st = dragSV.value;
-          if (!success && st && st.id === d.id && !dragActiveSV.value) {
-            runOnJS(handleTapCandidate)(d.id);
+          if (!success && st && st.id === id && !dragActiveSV.value) {
+            runOnJS(jsTap)(id);
           }
           dragSV.value = null;
           dragActiveSV.value = false;
-          runOnJS(setDraggingDeviceId)(null);
+          if (draggingIdSV.value !== null) {
+            draggingIdSV.value = null;
+            runOnJS(setDraggingDeviceId)(null);
+          }
         });
     });
-  }, [devices, width, height, updateDrag, commitDrag, viewMode, handleTapCandidate, groupMove, beginGroupDrag, updateGroupDrag, commitGroupDrag]);
+  }, [
+    devices,
+    maxX,
+    minX,
+    maxY,
+    minY,
+    width,
+    height,
+    viewModeSV,
+    groupMoveSV,
+    draggingIdSV,
+    jsUpdateDrag,
+    jsCommitDrag,
+    jsTap,
+    jsBeginGroupDrag,
+    jsUpdateGroupDrag,
+    jsCommitGroupDrag,
+  ]);
 
   /** 连线中段把手：选中某条连线后，拖动把手上下移动折线中段（Visio 式手工走线微调）。
    *  偏移量以像素记账（edgeShifts[上游编码]），随 saveAppData 持久化。 */
@@ -904,44 +991,45 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
       Gesture.Pan()
         .maxPointers(1)
         .onUpdate((e) => {
-          const key = selectedEdgeRef.current;
+          const key = selectedEdgeSV.value;
           if (!key) return;
           // 屏幕位移换算成画布坐标（缩放状态下按 scale 折算），按 GRID 吸附
           const sc = Math.max(0.2, scale.value);
-          const shift = Math.round((edgeShiftBaseRef.current + e.translationY / sc) / GRID) * GRID;
-          edgeShiftDraftRef.current = { key, shift };
+          const shift = Math.round((edgeShiftBaseSV.value + e.translationY / sc) / GRID) * GRID;
+          edgeShiftDraftSV.value = { key, shift };
           runOnJS(setEdgeShiftDraft)({ key, shift });
         })
         .onEnd(() => {
-          const key = selectedEdgeRef.current;
-          const draft = edgeShiftDraftRef.current;
+          const key = selectedEdgeSV.value;
+          const draft = edgeShiftDraftSV.value;
           if (!key || !draft) return;
-          edgeShiftBaseRef.current = draft.shift;
-          runOnJS(commitEdgeShift)(key, draft.shift);
+          edgeShiftBaseSV.value = draft.shift;
+          runOnJS(jsCommitEdgeShift)(key, draft.shift);
         }),
-    [scale, commitEdgeShift],
+    [scale, selectedEdgeSV, edgeShiftBaseSV, edgeShiftDraftSV, jsCommitEdgeShift],
   );
+
+  /** 常规模式：只做水平平移，垂直交给页面滚动（缩放后/移动画布模式才任意方向平移） */
+  const compactMode = viewMode === 'default' && !zoomActive;
 
   const pan = useMemo(
     () => {
     let basePan = Gesture.Pan()
       .minPointers(1)
       // 单指平移：默认模式支持左右滑动（仅水平平移，垂直交给页面滚动）；
-      // 缩放状态下空白区域任意方向平移；移动画布模式下任意位置（含未缩放）任意方向平移；
-      // 拖动设备期间禁用，避免与设备拖动指令冲突
+      // 缩放状态下空白区域任意方向平移；移动画布模式下任意位置（含未缩放）任意方向平移
       .maxPointers(1)
-      .enabled(!draggingDeviceId)
       // 跨组件互斥：等待所有设备手势失败后才激活（设备手势未参与触摸时视为已满足）。
       // 空白区域触摸 → 设备手势未参与 → pan 立即激活；设备触摸 → 设备手势激活 → pan 等待不激活
       .requireExternalGestureToFail(...deviceGestures, edgeHandleGesture);
     // 默认模式只响应水平滑动（activeOffsetX），垂直滑动让给外层 ScrollView 上下滚动
-    if (viewMode === 'default' && !zoomActive) {
+    if (compactMode) {
       basePan = basePan.activeOffsetX([-8, 8]);
     }
     return basePan
         .onUpdate((e) => {
           // 默认模式：仅左右滑动水平平移画布（上下滚动交给页面）
-          if (viewMode === 'default' && !zoomActive) {
+          if (compactMode) {
             tx.value = savedTx.value + e.translationX;
             clampTxDefault();
           } else {
@@ -949,7 +1037,7 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
             ty.value = savedTy.value + e.translationY;
             // 手形工具模式：像 PDF/AutoCAD 一样自由平移画面（不做边界约束）；
             // 其余模式（缩放后空白单指平移）保持边界约束，防止内容移出视野
-            if (viewMode !== 'pan') clampTxTy();
+            if (viewModeSV.value !== 1) clampTxTy();
           }
         })
         .onEnd(() => {
@@ -957,7 +1045,8 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
           savedTy.value = ty.value;
         });
     },
-    [tx, ty, savedTx, savedTy, zoomActive, viewMode, width, height, scale, clampTxTy, clampTxDefault, draggingDeviceId, deviceGestures, edgeHandleGesture],
+    // 依赖只允许 sharedValue / 稳定回调 / 模式类别，保证拖动过程中不重建手势
+    [compactMode, tx, ty, savedTx, savedTy, viewModeSV, clampTxTy, clampTxDefault, deviceGestures, edgeHandleGesture],
   );
 
 
