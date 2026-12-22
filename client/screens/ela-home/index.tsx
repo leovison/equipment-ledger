@@ -47,6 +47,8 @@ export default function HomeScreen() {
   const [data, setData] = useState<AppData | null>(null);
   const [level, setLevel] = useState<VoltageLevel>('10kV');
   const [panMode, setPanMode] = useState(false);
+  /** 全选整体移动模式：开启后拖动任一设备，整张图一起平移 */
+  const [groupMove, setGroupMove] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
   const load = useCallback(async () => {
@@ -60,12 +62,34 @@ export default function HomeScreen() {
     }, [load]),
   );
 
-  const levelDevices = useMemo(() => {
-    if (!data) return [];
-    // 拓扑图使用上游感知布局（避免同层设备重叠、多下游展开）
-    const devices = filterByVoltage(data.devices, level);
-    return autoLayout(devices);
+  /** 单个电压等级最多渲染的设备数：视图/手势数量过多会把 Android 内存打爆导致原生崩溃，
+   *  超出上限的设备只统计不渲染（可用搜索定位，命中设备会被强制保留在图上） */
+  const RENDER_CAP = 600;
+  const [pinnedId, setPinnedId] = useState<string | null>(null);
+
+  const levelAll = useMemo(() => {
+    if (!data) return [] as ElectricalDevice[];
+    return filterByVoltage(data.devices, level);
   }, [data, level]);
+
+  const levelDevices = useMemo(() => {
+    if (levelAll.length === 0) return [];
+    let shown = levelAll;
+    if (levelAll.length > RENDER_CAP) {
+      const head = levelAll.slice(0, RENDER_CAP);
+      const has = pinnedId ? head.some((d) => d.id === pinnedId) : true;
+      if (!has && pinnedId) {
+        const pin = levelAll.find((d) => d.id === pinnedId);
+        shown = pin ? [...head, pin] : head;
+      } else {
+        shown = head;
+      }
+    }
+    // 拓扑图使用上游感知布局（避免同层设备重叠、多下游展开）
+    return autoLayout(shown);
+  }, [levelAll, pinnedId]);
+
+  const hiddenCount = Math.max(0, levelAll.length - levelDevices.length);
 
   const energized = useMemo(() => {
     if (!data) return new Map<string, boolean>();
@@ -92,6 +116,38 @@ export default function HomeScreen() {
       if (!data) return;
       const nextDevices = data.devices.map((d) =>
         d.id === device.id ? { ...d, x, y, layoutManual: true } : d,
+      );
+      const nextData: AppData = { devices: nextDevices, updatedAt: new Date().toISOString() };
+      setData(nextData);
+      void saveAppData(nextData);
+    },
+    [data],
+  );
+
+  /** 全选整体移动结束：一次性提交所有设备的新坐标（Visio 式整图平移） */
+  const moveDevices = useCallback(
+    (updates: { device: ElectricalDevice; x: number; y: number }[]) => {
+      if (!data || updates.length === 0) return;
+      const byId = new Map(updates.map((u) => [u.device.id, u]));
+      const nextDevices = data.devices.map((d) => {
+        const u = byId.get(d.id);
+        return u ? { ...d, x: u.x, y: u.y, layoutManual: true } : d;
+      });
+      const nextData: AppData = { devices: nextDevices, updatedAt: new Date().toISOString() };
+      setData(nextData);
+      void saveAppData(nextData);
+    },
+    [data],
+  );
+
+  /** 连线走线微调：中段偏移记录在下游设备的 edgeShifts[上游编码] 上 */
+  const shiftEdge = useCallback(
+    (fromCode: string, toCode: string, shift: number) => {
+      if (!data) return;
+      const nextDevices = data.devices.map((d) =>
+        d.code === toCode
+          ? { ...d, edgeShifts: { ...(d.edgeShifts ?? {}), [fromCode]: shift } }
+          : d,
       );
       const nextData: AppData = { devices: nextDevices, updatedAt: new Date().toISOString() };
       setData(nextData);
@@ -199,10 +255,11 @@ export default function HomeScreen() {
     [energized, router, togglePower],
   );
 
-  /** 选中搜索结果：清空搜索框，定位并高亮设备 */
+  /** 选中搜索结果：清空搜索框，定位并高亮设备（超出渲染上限时先把它固定进图再定位） */
   const handleSearchSelect = useCallback((device: ElectricalDevice) => {
+    setPinnedId(device.id);
     setSearchQuery('');
-    topoRef.current?.focusDevice(device.id);
+    setTimeout(() => topoRef.current?.focusDevice(device.id), 150);
   }, []);
 
   return (
@@ -300,10 +357,18 @@ export default function HomeScreen() {
         ]}
       >
         <View style={styles.topologyCard}>
+          {hiddenCount > 0 ? (
+            <Text style={styles.capHint}>
+              当前电压等级共 {levelAll.length} 台，为保证流畅仅显示前 {RENDER_CAP} 台；可用上方搜索定位任意设备
+            </Text>
+          ) : null}
           <TopologyView
             ref={topoRef}
             devices={levelDevices}
             onMoveDevice={moveDevice}
+            onMoveDevices={moveDevices}
+            onEdgeShift={shiftEdge}
+            groupMove={groupMove}
             energized={energized}
             level={level}
             onDevicePress={handleDevicePress}
@@ -325,7 +390,14 @@ export default function HomeScreen() {
         </View>
       </View>
 
-      {/* 悬浮控制按钮：缩放 / 复位 / 手形，不随拓扑图滚动 */}
+      {/* 整体移动提示条：仅在开启时显示，避免用户不知道当前处于全选拖动状态 */}
+      {groupMove ? (
+        <View pointerEvents="none" style={[styles.groupHint, { top: insets.top + 152 }]}>
+          <Text style={styles.groupHintText}>整体移动：拖动任一设备，整张图一起移动</Text>
+        </View>
+      ) : null}
+
+      {/* 悬浮控制按钮：缩放 / 复位 / 手形 / 整体移动，不随拓扑图滚动 */}
       <View style={[styles.floatControls, { top: insets.top + 152 }]}>
         <Pressable style={styles.floatBtn} onPress={() => topoRef.current?.zoomIn()}>
           <Text style={styles.floatBtnText}>＋</Text>
@@ -342,6 +414,14 @@ export default function HomeScreen() {
           hitSlop={6}
         >
           <Ionicons name="hand-left" size={18} color={panMode ? '#102A43' : '#FFFFFF'} />
+        </Pressable>
+        {/* 全选整体移动：开启后拖动任一设备，整张电气图一起平移（Visio 式全选拖动） */}
+        <Pressable
+          style={[styles.floatBtn, groupMove && styles.floatBtnActive]}
+          onPress={() => setGroupMove((v) => !v)}
+          hitSlop={6}
+        >
+          <Ionicons name="move" size={18} color="#FFFFFF" />
         </Pressable>
       </View>
     </Screen>
@@ -386,10 +466,34 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     overflow: 'hidden',
   },
+  capHint: {
+    marginHorizontal: 10,
+    marginBottom: 8,
+    fontSize: 10.5,
+    color: '#8A6D3B',
+    backgroundColor: '#FFF8E1',
+    borderRadius: 6,
+    paddingVertical: 5,
+    paddingHorizontal: 8,
+  },
   floatControls: {
     position: 'absolute',
     right: 10,
     gap: 6,
+  },
+  groupHint: {
+    position: 'absolute',
+    left: 16,
+    right: 62,
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    backgroundColor: 'rgba(251, 140, 0, 0.92)',
+  },
+  groupHintText: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontWeight: '700',
   },
   floatBtn: {
     width: 40,

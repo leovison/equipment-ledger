@@ -13,6 +13,8 @@ import { queryEquipmentByIds } from '../../utils/database';
 import type { AppData, DeviceType, ElectricalDevice, VoltageLevel } from './types';
 
 const META_KEY = 'ela_elec_meta_v1';
+/** ELA 最多管理的设备数量：超过这个量级，电气图本身已无法有效绘制，且回读会拖垮内存（Android 原生崩溃） */
+const MAX_ELA_DEVICES = 2000;
 
 /** ELA 电气扩展属性（按 EQL 记录 id 索引） */
 export interface ElecMeta {
@@ -27,6 +29,8 @@ export interface ElecMeta {
   orientation?: 'h' | 'v';
   tieConnections?: string[];
   disposal?: string;
+  /** 连线走线微调：key=上游设备编码，value=中段垂直偏移（像素，Visio 式手工调整） */
+  edgeShifts?: Record<string, number>;
 }
 
 /** 读取 ELA 电气扩展属性 */
@@ -65,6 +69,7 @@ function metaFromDevice(d: ElectricalDevice): ElecMeta {
     orientation: d.orientation,
     tieConnections: d.tieConnections,
     disposal: d.disposal,
+    edgeShifts: d.edgeShifts,
   };
 }
 
@@ -77,20 +82,56 @@ function metaFromDevice(d: ElectricalDevice): ElecMeta {
 export async function loadAppData(): Promise<AppData> {
   try {
     const meta = await loadElaMeta();
-    const ids = Object.keys(meta)
+    // 旧版本（v24 及以前）保存 ELA 时会把整张台账镜像进 meta（可达 20 万条），
+    // 按 id 全量回读会直接把内存打爆、App 崩溃。这里做一次性治理：
+    // 只保留"确实被 ELA 管理"的设备（填过柜号/上游/联络/处置，或手动排过版），镜像残留丢弃。
+    let active = meta;
+    const allKeys = Object.keys(meta);
+    if (allKeys.length > MAX_ELA_DEVICES) {
+      // 先保留"确实被 ELA 管理"的设备（填过柜号/上游/联络/处置，或手动排过版），
+      // 剩余名额再按原顺序补齐，尽量不丢用户真正在用的数据，同时把总量压到安全范围。
+      const kept: Record<string, ElecMeta> = {};
+      const rest: string[] = [];
+      for (const k of allKeys) {
+        const m = meta[k];
+        if (!m) continue;
+        const owned =
+          Boolean(m.cabinetNo) ||
+          (m.upstreamCodes?.length ?? 0) > 0 ||
+          (m.tieConnections?.length ?? 0) > 0 ||
+          Boolean(m.disposal) ||
+          m.layoutManual === true ||
+          Boolean(m.edgeShifts);
+        if (owned) {
+          if (Object.keys(kept).length < MAX_ELA_DEVICES) kept[k] = m;
+        } else {
+          rest.push(k);
+        }
+      }
+      for (const k of rest) {
+        if (Object.keys(kept).length >= MAX_ELA_DEVICES) break;
+        kept[k] = meta[k];
+      }
+      active = kept;
+      await saveElaMeta(kept);
+      console.warn('[storage] legacy meta trimmed', allKeys.length, '->', Object.keys(kept).length);
+    }
+    const activeKeys = Object.keys(active);
+    const ids = activeKeys
       .map((k) => Number(k))
-      .filter((n) => Number.isFinite(n) && n > 0);
+      .filter((n) => Number.isFinite(n) && n > 0)
+      .slice(0, MAX_ELA_DEVICES);
     if (ids.length === 0) {
       return { devices: [], updatedAt: new Date().toISOString() };
     }
     const rows = await queryEquipmentByIds(ids, true);
     const byId = new Map(rows.map((r) => [String(r.id), r]));
     const devices: ElectricalDevice[] = [];
-    for (const key of Object.keys(meta)) {
+    for (const key of activeKeys) {
       const r = byId.get(key);
       // EQL 里已删除的设备：meta 残留直接跳过
       if (!r) continue;
-      const m = meta[key] ?? {};
+      const m = active[key] ?? {};
       devices.push({
         id: String(r.id),
         code: r.code,
@@ -108,6 +149,7 @@ export async function loadAppData(): Promise<AppData> {
         orientation: m.orientation,
         tieConnections: m.tieConnections,
         disposal: m.disposal,
+        edgeShifts: m.edgeShifts,
       });
     }
     return { devices, updatedAt: new Date().toISOString() };

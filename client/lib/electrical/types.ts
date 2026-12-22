@@ -56,6 +56,8 @@ export interface ElectricalDevice {
   orientation?: 'h' | 'v';
   /** 联络开关两侧连接设备编码（不分上下游，两个连接端） */
   tieConnections?: string[];
+  /** 连线走线微调：key=上游设备编码，value=中段垂直偏移（像素，Visio 式手工调整） */
+  edgeShifts?: Record<string, number>;
 }
 
 /** 失电清单条目 */

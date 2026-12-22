@@ -32,6 +32,8 @@ const COLOR_OFF = '#1565C0'; // 停电蓝
 const COLOR_LOAD_ON = '#E53935'; // 负荷带电指示灯红
 const COLOR_LOAD_OFF = '#43A047'; // 负荷失电指示灯绿
 const COLOR_EDGE = '#90A4AE'; // 连线灰蓝
+const COLOR_EDGE_SEL = '#FB8C00'; // 选中连线（Visio 式编辑高亮）
+const COLOR_HANDLE = '#FB8C00'; // 连线把手
 const COLOR_LABEL = '#37474F';
 const LABEL_BG = 'rgba(255,255,255,0.88)';
 
@@ -70,6 +72,12 @@ interface Props {
   onPanModeChange?: (pan: boolean) => void;
   /** 水平滚动状态回调（平移/缩放/画布变化时上报），供外部水平滚动条显示与拖动 */
   onScrollStateChange?: (s: ScrollState) => void;
+  /** 全选整体移动模式：开启后拖动任一设备，所有设备同步平移（Visio 式整图移动） */
+  groupMove?: boolean;
+  /** 整体移动结束回调（一次提交所有设备新坐标） */
+  onMoveDevices?: (updates: { device: ElectricalDevice; x: number; y: number }[]) => void;
+  /** 连线中段手工微调结束回调（fromCode/toCode 定位连线，shift 为垂直偏移像素） */
+  onEdgeShift?: (fromCode: string, toCode: string, shift: number) => void;
 }
 
 /** 水平滚动状态：tx=当前水平平移量（<=0）；minTx=最小平移量（<=0）；viewW=可视宽度；contentW=内容宽度 */
@@ -93,7 +101,8 @@ export interface TopologyViewHandle {
 }
 
 const CANVAS_HEIGHT = 560;
-const TOP_PAD = 28;
+/** 画布顶部留白：图形从画布最顶端开始排布（只留极小的呼吸间距） */
+const TOP_PAD = 8;
 /** 画布横向留白：保证最右侧/最左侧设备图符与连线端点完整显示不被裁剪 */
 const X_PAD = 70;
 const MIN_SCALE = 0.5;
@@ -117,7 +126,7 @@ function textWidth(text: string, fontSize: number): number {
 }
 
 export const TopologyView = forwardRef<TopologyViewHandle, Props>(function TopologyView(
-  { devices, energized, level, onDevicePress, onMoveDevice, onPanModeChange, onScrollStateChange, viewportHeight },
+  { devices, energized, level, onDevicePress, onMoveDevice, onPanModeChange, onScrollStateChange, viewportHeight, groupMove, onMoveDevices, onEdgeShift },
   ref,
 ) {
   const { width: windowWidth } = useWindowDimensions();
@@ -360,6 +369,9 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
     [devices, onMoveDevice],
   );
 
+  /** 连线中段拖动中的实时偏移（像素）：拖动时连线实时跟随，松手持久化 */
+  const [edgeShiftDraft, setEdgeShiftDraft] = useState<{ key: string; shift: number } | null>(null);
+
   const edgeGeoms = useMemo(() => {
     // 设备拖动覆盖坐标：连线跟随设备实时位置
     const posOf = (d: ElectricalDevice) => dragOverrides[d.id] ?? { x: d.x, y: d.y };
@@ -367,10 +379,24 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
     const ARC = 3.5; // 拱桥弧半径
     const EPS = 4.5; // 忽略距段端点过近的接触（相邻边共享端点不算交叉）
     const ptsList: { x: number; y: number }[][] = [];
-    const geoms: { id: string; on: boolean }[] = [];
+    const geoms: { id: string; on: boolean; edgeKey: string }[] = [];
+    // 设备障碍矩形（连线自动避让用）：设备图符外接矩形外扩 6px 作为安全间距
+    const obstacles = devices.map((d) => {
+      const p = posOf(d);
+      const s = hitSizeFor(d, width);
+      const cx = px(p.x);
+      const cy = py(p.y);
+      return {
+        id: d.id,
+        left: cx - s.w / 2 - 6,
+        right: cx + s.w / 2 + 6,
+        top: cy - s.h / 2 - 6,
+        bottom: cy + s.h / 2 + 6,
+      };
+    });
     for (const { from, to, idx, cnt, port, toIdx, toCnt, fromContact, toContact } of edges) {
       const on = isOn(to);
-      geoms.push({ id: `${from.id}_${to.id}`, on });
+      geoms.push({ id: `${from.id}_${to.id}`, on, edgeKey: `${from.code}->${to.code}` });
       let x1: number;
       let y1: number;
       if (from.type === 'doubleSwitch') {
@@ -451,7 +477,28 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
       } else {
         const baseMid = (y1 + y2) / 2;
         const spread = cnt > 1 ? 7 : 0;
-        const midY = baseMid + (idx - (cnt - 1) / 2) * spread;
+        let midY = baseMid + (idx - (cnt - 1) / 2) * spread;
+        // 自动避让：水平中段若穿过其它设备图符，逐级向下让行，直到找到空白通道
+        const loX = Math.min(x1, x2);
+        const hiX = Math.max(x1, x2);
+        for (let attempt = 0; attempt < 14; attempt += 1) {
+          const blocked = obstacles.some(
+            (o) =>
+              o.id !== from.id &&
+              o.id !== to.id &&
+              hiX > o.left &&
+              loX < o.right &&
+              midY > o.top &&
+              midY < o.bottom,
+          );
+          if (!blocked) break;
+          midY += 16;
+        }
+        // Visio 式手工微调：用户拖动该连线中段后保存的垂直偏移（拖动中优先用实时草稿）
+        const key = `${from.code}->${to.code}`;
+        const manual =
+          edgeShiftDraft && edgeShiftDraft.key === key ? edgeShiftDraft.shift : to.edgeShifts?.[from.code] ?? 0;
+        midY += manual;
         pts = [
           { x: x1, y: y1 },
           { x: x1, y: midY },
@@ -562,9 +609,29 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
           d += ` L ${r2(b.x)} ${r2(b.y)}`;
         }
       }
-      return { id: g.id, on: g.on, d };
+      return {
+        id: g.id,
+        on: g.on,
+        edgeKey: g.edgeKey,
+        d,
+        /** 连线中点（用于选中后显示拖动把手） */
+        mid: {
+          x: (pts[0].x + pts[pts.length - 1].x) / 2,
+          y: pts.length === 4 ? pts[1].y : (pts[0].y + pts[pts.length - 1].y) / 2,
+        },
+        /** 中段命中区（透明热区，点击选中该连线；无水平中段时为 null） */
+        hit:
+          pts.length === 4
+            ? {
+                left: Math.min(pts[1].x, pts[2].x),
+                top: pts[1].y - 9,
+                width: Math.abs(pts[2].x - pts[1].x),
+                height: 18,
+              }
+            : null,
+      };
     });
-  }, [edges, px, py, isOn, dragOverrides]);
+  }, [edges, px, py, isOn, dragOverrides, devices, width, edgeShiftDraft]);
 
   // ==================== 缩放与平移（地图式） ====================
   const scale = useSharedValue(1);
@@ -583,6 +650,81 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
   const [draggingDeviceId, setDraggingDeviceId] = useState<string | null>(null);
   /** 搜索定位后高亮（黄色底色）的设备 */
   const [highlightId, setHighlightId] = useState<string | null>(null);
+  /** 当前选中的连线（key=fromCode->toCode）：选中后该连线高亮并显示中段拖动把手 */
+  const [selectedEdge, setSelectedEdge] = useState<string | null>(null);
+  const selectedEdgeRef = useRef<string | null>(null);
+  /** 连线中段拖动中的实时偏移（像素）：拖动时连线实时跟随，松手持久化（声明在 edgeGeoms 之前） */
+  const edgeShiftDraftRef = useRef<{ key: string; shift: number } | null>(null);
+  /** 拖动把手时的起始偏移（已保存的偏移量） */
+  const edgeShiftBaseRef = useRef(0);
+  /** 整体移动：按下瞬间记录全部设备基准坐标 */
+  const groupBaseRef = useRef<Record<string, { x: number; y: number }> | null>(null);
+
+  useEffect(() => {
+    selectedEdgeRef.current = selectedEdge;
+  }, [selectedEdge]);
+  useEffect(() => {
+    edgeShiftDraftRef.current = edgeShiftDraft;
+  }, [edgeShiftDraft]);
+
+  /** 选中/取消选中一条连线（Visio 式：点连线选中，再点取消） */
+  const selectEdge = useCallback(
+    (key: string) => {
+      const [fromCode, toCode] = key.split('->');
+      const to = devices.find((d) => d.code === toCode);
+      edgeShiftBaseRef.current = to?.edgeShifts?.[fromCode] ?? 0;
+      setSelectedEdge((prev) => (prev === key ? null : key));
+    },
+    [devices],
+  );
+
+  /** 提交连线中段偏移 */
+  const commitEdgeShift = useCallback(
+    (key: string, shift: number) => {
+      const [fromCode, toCode] = key.split('->');
+      setEdgeShiftDraft(null);
+      if (fromCode && toCode && onEdgeShift) onEdgeShift(fromCode, toCode, shift);
+    },
+    [onEdgeShift],
+  );
+
+  /** 整体移动：开始拖动时记录全部设备基准坐标 */
+  const beginGroupDrag = useCallback(() => {
+    const base: Record<string, { x: number; y: number }> = {};
+    for (const d of devices) base[d.id] = dragOverridesRef.current[d.id] ?? { x: d.x, y: d.y };
+    groupBaseRef.current = base;
+  }, [devices]);
+
+  /** 整体移动：所有设备按同一增量平移（拖动中实时预览） */
+  const updateGroupDrag = useCallback(
+    (dxPct: number, dyPct: number) => {
+      const base = groupBaseRef.current;
+      if (!base) return;
+      const next: Record<string, { x: number; y: number }> = {};
+      for (const d of devices) {
+        const b = base[d.id];
+        if (!b) continue;
+        next[d.id] = {
+          x: Math.round((b.x + dxPct) / GRID) * GRID,
+          y: Math.round((b.y + dyPct) / GRID) * GRID,
+        };
+      }
+      dragOverridesRef.current = next;
+      setDragOverrides(next);
+    },
+    [devices],
+  );
+
+  /** 整体移动结束：一次性提交所有设备新坐标 */
+  const commitGroupDrag = useCallback(() => {
+    const cur = dragOverridesRef.current;
+    groupBaseRef.current = null;
+    dragOverridesRef.current = {};
+    setDragOverrides({});
+    if (!onMoveDevices) return;
+    const updates = devices.filter((d) => cur[d.id]).map((d) => ({ device: d, x: cur[d.id].x, y: cur[d.id].y }));
+    if (updates.length > 0) onMoveDevices(updates);
+  }, [devices, onMoveDevices]);
 
   /**
    * 限制平移范围：缩小（scale<1）时保证画布内容不越出视野（缩小后图形不会消失）；
@@ -691,6 +833,7 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
           }
           const pos = dragOverridesRef.current[d.id] ?? { x: d.x, y: d.y };
           dragSV.value = { id: d.id, x0: pos.x, y0: pos.y };
+          if (groupMove) runOnJS(beginGroupDrag)();
           manager.activate();
         })
         .onStart(() => {
@@ -704,6 +847,11 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
           runOnJS(setDraggingDeviceId)(d.id);
           const kx = (maxX - minX) / (width - X_PAD * 2);
           const ky = (maxY - minY) / (height - TOP_PAD * 2);
+          if (groupMove) {
+            // 全选整体移动：所有设备同步平移（保持相对位置）
+            runOnJS(updateGroupDrag)(e.translationX * kx, e.translationY * ky);
+            return;
+          }
           const nx = Math.round((st.x0 + e.translationX * kx) / GRID) * GRID;
           const ny = Math.round((st.y0 + e.translationY * ky) / GRID) * GRID;
           runOnJS(updateDrag)(d.id, nx, ny);
@@ -714,6 +862,8 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
           const dist = Math.abs(e.translationX) + Math.abs(e.translationY);
           if (dist < TAP_DRAG_THRESHOLD) {
             runOnJS(handleTapCandidate)(d.id);
+          } else if (groupMove) {
+            runOnJS(commitGroupDrag)();
           } else {
             const kx = (maxX - minX) / (width - X_PAD * 2);
             const ky = (maxY - minY) / (height - TOP_PAD * 2);
@@ -734,7 +884,46 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
           runOnJS(setDraggingDeviceId)(null);
         });
     });
-  }, [devices, width, height, updateDrag, commitDrag, viewMode, handleTapCandidate]);
+  }, [devices, width, height, updateDrag, commitDrag, viewMode, handleTapCandidate, groupMove, beginGroupDrag, updateGroupDrag, commitGroupDrag]);
+
+  /** 连线中段把手：选中某条连线后，拖动把手上下移动折线中段（Visio 式手工走线微调）。
+   *  偏移量以像素记账（edgeShifts[上游编码]），随 saveAppData 持久化。 */
+  const edgeHandleGesture = useMemo(
+    () =>
+      Gesture.Pan()
+        .maxPointers(1)
+        .onUpdate((e) => {
+          const key = selectedEdgeRef.current;
+          if (!key) return;
+          // 屏幕位移换算成画布坐标（缩放状态下按 scale 折算），按 GRID 吸附
+          const sc = Math.max(0.2, scale.value);
+          const shift = Math.round((edgeShiftBaseRef.current + e.translationY / sc) / GRID) * GRID;
+          edgeShiftDraftRef.current = { key, shift };
+          runOnJS(setEdgeShiftDraft)({ key, shift });
+        })
+        .onEnd(() => {
+          const key = selectedEdgeRef.current;
+          const draft = edgeShiftDraftRef.current;
+          if (!key || !draft) return;
+          edgeShiftBaseRef.current = draft.shift;
+          runOnJS(commitEdgeShift)(key, draft.shift);
+        }),
+    [scale, commitEdgeShift],
+  );
+
+  /** 每条连线的点击手势：点中中段热区即选中/取消选中该连线（Visio 式单条编辑入口） */
+  const edgeTapGestures = useMemo(
+    () =>
+      edgeGeoms.map((g) =>
+        Gesture.Tap()
+          .maxDistance(12)
+          .onEnd(() => {
+            runOnJS(selectEdge)(g.edgeKey);
+          }),
+      ),
+    [edgeGeoms, selectEdge],
+  );
+
   const pan = useMemo(
     () => {
     let basePan = Gesture.Pan()
@@ -746,7 +935,7 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
       .enabled(!draggingDeviceId)
       // 跨组件互斥：等待所有设备手势失败后才激活（设备手势未参与触摸时视为已满足）。
       // 空白区域触摸 → 设备手势未参与 → pan 立即激活；设备触摸 → 设备手势激活 → pan 等待不激活
-      .requireExternalGestureToFail(...deviceGestures);
+      .requireExternalGestureToFail(...deviceGestures, edgeHandleGesture);
     // 默认模式只响应水平滑动（activeOffsetX），垂直滑动让给外层 ScrollView 上下滚动
     if (viewMode === 'default' && !zoomActive) {
       basePan = basePan.activeOffsetX([-8, 8]);
@@ -770,7 +959,7 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
           savedTy.value = ty.value;
         });
     },
-    [tx, ty, savedTx, savedTy, zoomActive, viewMode, width, height, scale, clampTxTy, clampTxDefault, draggingDeviceId, deviceGestures],
+    [tx, ty, savedTx, savedTy, zoomActive, viewMode, width, height, scale, clampTxTy, clampTxDefault, draggingDeviceId, deviceGestures, edgeHandleGesture],
   );
 
 
@@ -793,12 +982,12 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
     if (containerWidth <= 0 || width <= 0 || height <= 0) return;
     const vh = viewportHeight && viewportHeight > 0 ? viewportHeight : containerHeight;
     if (vh <= 0) return;
-    // 最大化居中展示全图：允许放大到填满可视区（宽高取较小者），居中放置
+    // 最大化展示全图：宽度按可视区宽度铺满，图形从画布最顶端开始（顶部对齐，不垂直居中）
     const fs = Math.min(containerWidth / width, vh / height);
     scale.value = fs;
     savedScale.value = fs;
     tx.value = (containerWidth - width * fs) / 2;
-    ty.value = (vh - height * fs) / 2;
+    ty.value = 0;
     savedTx.value = tx.value;
     savedTy.value = ty.value;
     if (fs !== 1) {
@@ -1040,18 +1229,31 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
               {/* 连线（上游 → 下游）：优先竖直布置，竖直无法排布时使用直角折线。
                   同一上游多条连线：起点从上游图符底部按序错开，水平段高度再错开，
                   彻底避免多条线重合到一块 */}
-              {edgeGeoms.map((g) => (
-                <Path
-                  key={g.id}
-                  d={g.d}
-                  fill="none"
-                  stroke={g.on ? COLOR_ON : COLOR_EDGE}
-                  strokeWidth={2.5}
-                  strokeDasharray={g.on ? undefined : '5 4'}
-                  strokeLinejoin="round"
-                  strokeLinecap="round"
-                />
-              ))}
+              {edgeGeoms.map((g) => {
+                const sel = selectedEdge === g.edgeKey;
+                return (
+                  <Path
+                    key={g.id}
+                    d={g.d}
+                    fill="none"
+                    stroke={sel ? COLOR_EDGE_SEL : g.on ? COLOR_ON : COLOR_EDGE}
+                    strokeWidth={sel ? 3.6 : 2.5}
+                    strokeDasharray={g.on ? undefined : '5 4'}
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
+                  />
+                );
+              })}
+
+              {/* 选中连线的中段把手（Visio 式走线微调）：按住上下拖动可调整折线中段高度 */}
+              {edgeGeoms.map((g) =>
+                selectedEdge === g.edgeKey ? (
+                  <G key={`h_${g.id}`} pointerEvents="none">
+                    <Circle cx={g.mid.x} cy={g.mid.y} r={7} fill="#FFFFFF" stroke={COLOR_HANDLE} strokeWidth={2.4} />
+                    <Circle cx={g.mid.x} cy={g.mid.y} r={2.4} fill={COLOR_HANDLE} />
+                  </G>
+                ) : null,
+              )}
 
               {devices.map((d) => {
                 // 拖动中的设备使用实时覆盖坐标（松手持久化后由 props 生效）
@@ -1297,6 +1499,42 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
                 }
               })}
             </Svg>
+
+            {/* 连线命中层：每条连线的水平中段一条透明热区，点击即选中该连线（再点取消）；
+                选中后中段出现圆形把手，可上下拖动调整走线，像 Visio 一样单独调整某一条连线 */}
+            {edgeGeoms.map((g, i) =>
+              g.hit ? (
+                <GestureDetector key={`ehit_${g.id}`} gesture={edgeTapGestures[i]}>
+                  <View
+                    style={{
+                      position: 'absolute',
+                      left: g.hit.left,
+                      top: g.hit.top,
+                      width: Math.max(12, g.hit.width),
+                      height: g.hit.height,
+                      backgroundColor: 'transparent',
+                    }}
+                  />
+                </GestureDetector>
+              ) : null,
+            )}
+            {edgeGeoms.map((g) =>
+              selectedEdge === g.edgeKey ? (
+                <GestureDetector key={`eh_${g.id}`} gesture={edgeHandleGesture}>
+                  <View
+                    style={{
+                      position: 'absolute',
+                      left: g.mid.x - 16,
+                      top: g.mid.y - 16,
+                      width: 32,
+                      height: 32,
+                      borderRadius: 16,
+                      backgroundColor: 'transparent',
+                    }}
+                  />
+                </GestureDetector>
+              ) : null,
+            )}
 
             {/* 设备命中层：每个设备一个透明 View + 独立 GestureDetector（触摸命中由布局保证）。
                 位置与 SVG 虚线框热区一致；设备拖动/双击检测均在此层处理 */}
