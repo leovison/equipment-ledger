@@ -56,6 +56,23 @@ export async function saveElaMeta(meta: Record<string, ElecMeta>): Promise<void>
   }
 }
 
+/** 坐标兜底：非有限数值或明显越界一律回到画布中心 */
+function safePct(v: unknown): number {
+  const n = typeof v === 'number' ? v : Number.NaN;
+  if (!Number.isFinite(n)) return 50;
+  return Math.min(200, Math.max(-50, n));
+}
+
+/** 连线微调兜底：丢掉非有限数值的偏移 */
+function sanitizeShifts(v: unknown): Record<string, number> | undefined {
+  if (!v || typeof v !== 'object') return undefined;
+  const out: Record<string, number> = {};
+  for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+    if (typeof val === 'number' && Number.isFinite(val)) out[k] = Math.min(400, Math.max(-400, val));
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 function metaFromDevice(d: ElectricalDevice): ElecMeta {
   return {
     type: d.type,
@@ -141,15 +158,18 @@ export async function loadAppData(): Promise<AppData> {
         type: m.type ?? 'load',
         voltageLevel: m.voltageLevel ?? '400V',
         cabinetNo: m.cabinetNo,
-        upstreamCodes: m.upstreamCodes ?? [],
+        upstreamCodes: Array.isArray(m.upstreamCodes) ? m.upstreamCodes.filter((c) => typeof c === 'string') : [],
         switchedOn: m.switchedOn ?? true,
-        x: m.x ?? 50,
-        y: m.y ?? 50,
+        // 坐标必须是有限数值：NaN/Infinity/超范围会让 SVG 绘制崩溃，这里统一兜底
+        x: safePct(m.x),
+        y: safePct(m.y),
         layoutManual: m.layoutManual ?? false,
         orientation: m.orientation,
-        tieConnections: m.tieConnections,
+        tieConnections: Array.isArray(m.tieConnections)
+          ? m.tieConnections.filter((c) => typeof c === 'string')
+          : undefined,
         disposal: m.disposal,
-        edgeShifts: m.edgeShifts,
+        edgeShifts: sanitizeShifts(m.edgeShifts),
       });
     }
     return { devices, updatedAt: new Date().toISOString() };
@@ -176,3 +196,54 @@ export async function resetAppData(): Promise<AppData> {
   await saveElaMeta({});
   return { devices: [], updatedAt: new Date().toISOString() };
 }
+
+// ==================== 闪退自愈 ====================
+
+/** 进入 ELA 会话标记：记录"进入次数"，正常渲染完成后清零；连续未清零说明上次崩溃 */
+const GUARD_KEY = 'ela_render_guard_v1';
+
+/**
+ * 进入 ELA 页时调用。返回 true 表示连续多次进入 ELA 都没能正常渲染完成（判定为闪退循环），
+ * 调用方应清理布局数据后重试，避免 App 一直闪退打不开。
+ */
+export async function markElaSessionStart(): Promise<boolean> {
+  try {
+    const raw = await AsyncStorage.getItem(GUARD_KEY);
+    const prev = raw ? Number(raw) : 0;
+    const n = Number.isFinite(prev) ? prev + 1 : 1;
+    await AsyncStorage.setItem(GUARD_KEY, String(n));
+    return n > 2;
+  } catch {
+    return false;
+  }
+}
+
+/** ELA 页正常渲染完成后调用：清零闪退计数 */
+export async function markElaSessionOk(): Promise<void> {
+  try {
+    await AsyncStorage.setItem(GUARD_KEY, '0');
+  } catch {
+    // 忽略
+  }
+}
+
+/**
+ * 重置电气图布局：清掉坐标、手动布局标记、连线微调，
+ * 保留类型/电压等级/柜号/上游关系等业务属性（下次进入按上游关系自动重排）。
+ */
+export async function resetElaLayout(): Promise<number> {
+  const meta = await loadElaMeta();
+  let n = 0;
+  for (const k of Object.keys(meta)) {
+    const m = meta[k];
+    if (!m) continue;
+    if (m.x !== undefined || m.y !== undefined || m.layoutManual || m.edgeShifts) n += 1;
+    delete m.x;
+    delete m.y;
+    delete m.layoutManual;
+    delete m.edgeShifts;
+  }
+  await saveElaMeta(meta);
+  return n;
+}
+

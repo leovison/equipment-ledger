@@ -20,7 +20,9 @@ import { useSafeRouter } from '../../hooks/useSafeRouter';
 import {
   loadAppData,
   saveAppData,
+  resetElaLayout,
 } from '../../lib/electrical/storage';
+import { diagRead, diagClear } from '../../utils/diag';
 import {
   computeEnergized,
   toggleDevicePower,
@@ -34,6 +36,7 @@ export default function ManageScreen() {
   const insets = useSafeAreaInsets();
   const [data, setData] = useState<AppData | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [logs, setLogs] = useState<string[] | null>(null);
 
   const load = useCallback(async () => {
     const d = await loadAppData();
@@ -130,6 +133,34 @@ export default function ManageScreen() {
     }
   }, [data]);
 
+  /** 查看诊断日志（崩溃排查用）：最近 40 条，最新的在最上面 */
+  const handleShowLogs = useCallback(async () => {
+    const list = await diagRead();
+    setLogs(list.length === 0 ? ['（暂无日志）'] : list.slice(-40).reverse());
+  }, []);
+
+  /** 重置电气图布局：清掉手动坐标与连线微调，保留类型/电压/柜号/上游关系 */
+  const handleResetLayout = useCallback(() => {
+    Alert.alert(
+      '重置电气图布局',
+      '将清除所有设备的手动坐标与连线微调，下次进入电气图会按上游关系自动重排。设备类型、电压等级、柜号、上游关系等业务数据不受影响。',
+      [
+        { text: '取消', style: 'cancel' },
+        {
+          text: '重置',
+          style: 'destructive',
+          onPress: () => {
+            void (async () => {
+              const n = await resetElaLayout();
+              await load();
+              Alert.alert('已重置', `已清除 ${n} 台设备的布局数据`);
+            })();
+          },
+        },
+      ],
+    );
+  }, [load]);
+
   return (
     <Screen statusBarStyle="dark" safeAreaEdges={['left', 'right', 'bottom']}>
       {/* 操作按钮：固定顶部一行，不随设备列表滚动 */}
@@ -198,6 +229,42 @@ export default function ManageScreen() {
             })}
           </View>
         )}
+
+        {/* 维护与诊断：布局重置（电气图排版异常/闪退自愈）+ 诊断日志查看 */}
+        <View style={styles.diagCard}>
+          <Text style={styles.diagTitle}>维护与诊断</Text>
+          <Text style={styles.diagHint}>
+            电气图排版错乱或反复闪退时，可重置布局（保留设备类型、电压、柜号、上游关系，仅清掉手动坐标与连线微调）。
+          </Text>
+          <View style={styles.diagRow}>
+            <Pressable style={styles.diagBtn} onPress={handleResetLayout}>
+              <Text style={styles.diagBtnText}>重置电气图布局</Text>
+            </Pressable>
+            <Pressable style={styles.diagBtn} onPress={handleShowLogs}>
+              <Text style={styles.diagBtnText}>{logs ? '刷新诊断日志' : '查看诊断日志'}</Text>
+            </Pressable>
+          </View>
+          {logs ? (
+            <View style={styles.diagLogBox}>
+              <ScrollView nestedScrollEnabled style={{ maxHeight: 220 }}>
+                {logs.map((l, i) => (
+                  <Text key={`${i}`} style={styles.diagLogLine}>
+                    {l}
+                  </Text>
+                ))}
+              </ScrollView>
+              <Pressable
+                style={styles.diagClear}
+                onPress={() => {
+                  void diagClear();
+                  setLogs(null);
+                }}
+              >
+                <Text style={styles.diagClearText}>清空日志</Text>
+              </Pressable>
+            </View>
+          ) : null}
+        </View>
       </ScrollView>
     </Screen>
   );
@@ -206,6 +273,29 @@ export default function ManageScreen() {
 const styles = StyleSheet.create({
   scroll: { flex: 1 },
   scrollContent: { paddingHorizontal: 16 },
+  diagCard: {
+    marginTop: 16,
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#E4EAF0',
+    backgroundColor: '#FFFFFF',
+  },
+  diagTitle: { fontSize: 13, fontWeight: '800', color: '#102A43', marginBottom: 6 },
+  diagHint: { fontSize: 11, color: '#627D98', lineHeight: 16, marginBottom: 10 },
+  diagRow: { flexDirection: 'row', gap: 8 },
+  diagBtn: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 9,
+    borderRadius: 9,
+    backgroundColor: '#E4EAF0',
+  },
+  diagBtnText: { fontSize: 12, fontWeight: '700', color: '#334E68' },
+  diagLogBox: { marginTop: 10, borderRadius: 8, backgroundColor: '#0F172A', padding: 8 },
+  diagLogLine: { color: '#CBD5E1', fontSize: 10, lineHeight: 15, fontFamily: 'monospace' },
+  diagClear: { alignSelf: 'flex-end', marginTop: 6, paddingVertical: 4, paddingHorizontal: 8 },
+  diagClearText: { color: '#94A3B8', fontSize: 10, fontWeight: '700' },
   actionBar: {
     flexDirection: 'row',
     gap: 8,

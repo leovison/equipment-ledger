@@ -23,11 +23,16 @@ import { useFocusEffect } from 'expo-router';
 import Constants from 'expo-constants';
 import { Screen } from '../../components/Screen';
 import { TopologyView, type TopologyViewHandle, type ScrollState } from '../../components/TopologyView';
+import { ErrorBoundary } from '../../components/ErrorBoundary';
 import { useSafeRouter } from '../../hooks/useSafeRouter';
 import {
   loadAppData,
   saveAppData,
+  markElaSessionStart,
+  markElaSessionOk,
+  resetElaLayout,
 } from '../../lib/electrical/storage';
+import { diagLog } from '../../utils/diag';
 import {
   computeEnergized,
   toggleDevicePower,
@@ -49,11 +54,27 @@ export default function HomeScreen() {
   const [panMode, setPanMode] = useState(false);
   /** 全选整体移动模式：开启后拖动任一设备，整张图一起平移 */
   const [groupMove, setGroupMove] = useState(false);
+  /** 安全模式：上次进入 ELA 反复闪退时，本次先不渲染电气图，保证能进页面做处置 */
+  const [safeMode, setSafeMode] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
   const load = useCallback(async () => {
+    void diagLog('ela.load.start');
+    // 闪退自愈：连续多次进入 ELA 都没能正常渲染完成，说明布局数据把渲染搞崩了，
+    // 自动清理坐标/手动布局/连线微调（保留类型、电压、上游关系）后再加载，避免一直闪退打不开
+    const crashLoop = await markElaSessionStart();
+    if (crashLoop) {
+      const n = await resetElaLayout();
+      setSafeMode(true);
+      void diagLog('ela.load.autoResetLayout', { devices: n });
+    }
     const d = await loadAppData();
     setData(d);
+    void diagLog('ela.load.done', { devices: d.devices.length, autoReset: crashLoop });
+    // 渲染稳定 3 秒视为本次进入正常，清零闪退计数
+    setTimeout(() => {
+      void markElaSessionOk();
+    }, 3000);
   }, []);
 
   useFocusEffect(
@@ -119,6 +140,7 @@ export default function HomeScreen() {
       );
       const nextData: AppData = { devices: nextDevices, updatedAt: new Date().toISOString() };
       setData(nextData);
+      void diagLog('ela.drag.commit', { id: device.id, code: device.code, x, y });
       void saveAppData(nextData);
     },
     [data],
@@ -262,8 +284,16 @@ export default function HomeScreen() {
     setTimeout(() => topoRef.current?.focusDevice(device.id), 150);
   }, []);
 
+  /** 手动重置布局（ErrorBoundary 兜底按钮）：清坐标后重新加载 */
+  const handleResetLayout = useCallback(async () => {
+    await resetElaLayout();
+    void diagLog('ela.layout.manualReset');
+    await load();
+  }, [load]);
+
   return (
-    <Screen statusBarStyle="dark" safeAreaEdges={['left', 'right', 'bottom']}>
+    <ErrorBoundary onReset={() => void handleResetLayout()}>
+      <Screen statusBarStyle="dark" safeAreaEdges={['left', 'right', 'bottom']}>
       {/* 顶部工具栏：与 EQL 首页一致的蓝色 header（标题+版本号+操作图标）+ 内联搜索框 */}
       <View style={[styles.header, { paddingTop: insets.top + 10 }]}>
         <View style={styles.headerTop}>
@@ -362,20 +392,39 @@ export default function HomeScreen() {
               当前电压等级共 {levelAll.length} 台，为保证流畅仅显示前 {RENDER_CAP} 台；可用上方搜索定位任意设备
             </Text>
           ) : null}
-          <TopologyView
-            ref={topoRef}
-            devices={levelDevices}
-            onMoveDevice={moveDevice}
-            onMoveDevices={moveDevices}
-            onEdgeShift={shiftEdge}
-            groupMove={groupMove}
-            energized={energized}
-            level={level}
-            onDevicePress={handleDevicePress}
-            onPanModeChange={setPanMode}
-            onScrollStateChange={handleScrollState}
-            viewportHeight={viewH}
-          />
+          {safeMode ? (
+            <View style={styles.safeCard}>
+              <Text style={styles.safeTitle}>安全模式</Text>
+              <Text style={styles.safeText}>
+                检测到上次进入电气图时异常退出，已自动清理布局数据（设备类型、电压、柜号、上游关系都保留）。
+                为避免再次闪退，本次先不渲染电气图。
+              </Text>
+              <Pressable
+                style={styles.safeBtn}
+                onPress={() => {
+                  setSafeMode(false);
+                  void load();
+                }}
+              >
+                <Text style={styles.safeBtnText}>重新渲染电气图</Text>
+              </Pressable>
+            </View>
+          ) : (
+            <TopologyView
+              ref={topoRef}
+              devices={levelDevices}
+              onMoveDevice={moveDevice}
+              onMoveDevices={moveDevices}
+              onEdgeShift={shiftEdge}
+              groupMove={groupMove}
+              energized={energized}
+              level={level}
+              onDevicePress={handleDevicePress}
+              onPanModeChange={setPanMode}
+              onScrollStateChange={handleScrollState}
+              viewportHeight={viewH}
+            />
+          )}
         </View>
       </ScrollView>
 
@@ -424,12 +473,32 @@ export default function HomeScreen() {
           <Ionicons name="move" size={18} color="#FFFFFF" />
         </Pressable>
       </View>
-    </Screen>
+      </Screen>
+    </ErrorBoundary>
   );
 }
 
 const styles = StyleSheet.create({
   scroll: { flex: 1 },
+  safeCard: {
+    marginTop: 14,
+    backgroundColor: '#FFF7E6',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#F0B429',
+    padding: 16,
+  },
+  safeTitle: { fontSize: 15, fontWeight: '700', color: '#8D2B0B', marginBottom: 8 },
+  safeText: { fontSize: 12.5, lineHeight: 19, color: '#8D2B0B' },
+  safeBtn: {
+    marginTop: 12,
+    alignSelf: 'flex-start',
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 10,
+    backgroundColor: '#B44D12',
+  },
+  safeBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
   scrollContent: { paddingHorizontal: 16 },
   tabs: {
     flexDirection: 'row',

@@ -37,6 +37,17 @@ const COLOR_HANDLE = '#FB8C00'; // 连线把手
 const COLOR_LABEL = '#37474F';
 const LABEL_BG = 'rgba(255,255,255,0.88)';
 
+/** 坐标兜底：非有限值或越界坐标会让 SVG 绘制异常甚至原生崩溃，统一夹到安全范围 */
+const clampPct = (v: number): number => (Number.isFinite(v) ? Math.min(200, Math.max(-50, v)) : 50);
+
+/** 像素→百分比换算系数兜底：画布尺寸异常（0 或负数）时避免出现 Infinity/NaN 坐标 */
+const safeK = (span: number, pixels: number): number => {
+  if (!Number.isFinite(span) || !Number.isFinite(pixels) || pixels <= 1) return 0;
+  const k = span / pixels;
+  if (!Number.isFinite(k)) return 0;
+  return Math.min(20, Math.max(-20, k));
+};
+
 /**
  * 设备命中热区尺寸（与 SVG 虚线框 hitArea 一致）。
  * 命中层使用 RN 布局 View（绝对定位矩形）+ 独立 GestureDetector 实现，
@@ -354,7 +365,7 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
   /** 双击检测：记录上一次点击 { id, time }，350ms 内同设备再次点击判定为双击弹详情 */
   const lastTapRef = useRef<{ id: string; time: number } | null>(null);
   const updateDrag = useCallback((id: string, x: number, y: number) => {
-    const next = { ...dragOverridesRef.current, [id]: { x, y } };
+    const next = { ...dragOverridesRef.current, [id]: { x: clampPct(x), y: clampPct(y) } };
     dragOverridesRef.current = next;
     setDragOverrides(next);
   }, []);
@@ -362,7 +373,7 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
   const commitDrag = useCallback(
     (id: string, x: number, y: number) => {
       const d = devices.find((dev) => dev.id === id);
-      if (d && onMoveDevice) onMoveDevice(d, x, y);
+      if (d && onMoveDevice) onMoveDevice(d, clampPct(x), clampPct(y));
       dragOverridesRef.current = {};
       setDragOverrides({});
     },
@@ -705,8 +716,8 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
         const b = base[d.id];
         if (!b) continue;
         next[d.id] = {
-          x: Math.round((b.x + dxPct) / GRID) * GRID,
-          y: Math.round((b.y + dyPct) / GRID) * GRID,
+          x: clampPct(Math.round((b.x + dxPct) / GRID) * GRID),
+          y: clampPct(Math.round((b.y + dyPct) / GRID) * GRID),
         };
       }
       dragOverridesRef.current = next;
@@ -845,8 +856,8 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
           const dist = Math.abs(e.translationX) + Math.abs(e.translationY);
           if (dist < TAP_DRAG_THRESHOLD) return;
           runOnJS(setDraggingDeviceId)(d.id);
-          const kx = (maxX - minX) / (width - X_PAD * 2);
-          const ky = (maxY - minY) / (height - TOP_PAD * 2);
+          const kx = safeK(maxX - minX, width - X_PAD * 2);
+          const ky = safeK(maxY - minY, height - TOP_PAD * 2);
           if (groupMove) {
             // 全选整体移动：所有设备同步平移（保持相对位置）
             runOnJS(updateGroupDrag)(e.translationX * kx, e.translationY * ky);
@@ -865,8 +876,8 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
           } else if (groupMove) {
             runOnJS(commitGroupDrag)();
           } else {
-            const kx = (maxX - minX) / (width - X_PAD * 2);
-            const ky = (maxY - minY) / (height - TOP_PAD * 2);
+            const kx = safeK(maxX - minX, width - X_PAD * 2);
+            const ky = safeK(maxY - minY, height - TOP_PAD * 2);
             const nx = Math.round((st.x0 + e.translationX * kx) / GRID) * GRID;
             const ny = Math.round((st.y0 + e.translationY * ky) / GRID) * GRID;
             runOnJS(commitDrag)(d.id, nx, ny);
@@ -909,19 +920,6 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
           runOnJS(commitEdgeShift)(key, draft.shift);
         }),
     [scale, commitEdgeShift],
-  );
-
-  /** 每条连线的点击手势：点中中段热区即选中/取消选中该连线（Visio 式单条编辑入口） */
-  const edgeTapGestures = useMemo(
-    () =>
-      edgeGeoms.map((g) =>
-        Gesture.Tap()
-          .maxDistance(12)
-          .onEnd(() => {
-            runOnJS(selectEdge)(g.edgeKey);
-          }),
-      ),
-    [edgeGeoms, selectEdge],
   );
 
   const pan = useMemo(
@@ -1232,16 +1230,27 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
               {edgeGeoms.map((g) => {
                 const sel = selectedEdge === g.edgeKey;
                 return (
-                  <Path
-                    key={g.id}
-                    d={g.d}
-                    fill="none"
-                    stroke={sel ? COLOR_EDGE_SEL : g.on ? COLOR_ON : COLOR_EDGE}
-                    strokeWidth={sel ? 3.6 : 2.5}
-                    strokeDasharray={g.on ? undefined : '5 4'}
-                    strokeLinejoin="round"
-                    strokeLinecap="round"
-                  />
+                  <G key={g.id}>
+                    {/* 加宽透明命中线：点线即选中该连线（用 SVG onPress，避免为每条线加原生手势层） */}
+                    <Path
+                      d={g.d}
+                      fill="none"
+                      stroke="rgba(0,0,0,0.01)"
+                      strokeWidth={18}
+                      strokeLinecap="round"
+                      onPress={() => selectEdge(g.edgeKey)}
+                    />
+                    <Path
+                      d={g.d}
+                      fill="none"
+                      stroke={sel ? COLOR_EDGE_SEL : g.on ? COLOR_ON : COLOR_EDGE}
+                      strokeWidth={sel ? 3.6 : 2.5}
+                      strokeDasharray={g.on ? undefined : '5 4'}
+                      strokeLinejoin="round"
+                      strokeLinecap="round"
+                      pointerEvents="none"
+                    />
+                  </G>
                 );
               })}
 
@@ -1500,24 +1509,7 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
               })}
             </Svg>
 
-            {/* 连线命中层：每条连线的水平中段一条透明热区，点击即选中该连线（再点取消）；
-                选中后中段出现圆形把手，可上下拖动调整走线，像 Visio 一样单独调整某一条连线 */}
-            {edgeGeoms.map((g, i) =>
-              g.hit ? (
-                <GestureDetector key={`ehit_${g.id}`} gesture={edgeTapGestures[i]}>
-                  <View
-                    style={{
-                      position: 'absolute',
-                      left: g.hit.left,
-                      top: g.hit.top,
-                      width: Math.max(12, g.hit.width),
-                      height: g.hit.height,
-                      backgroundColor: 'transparent',
-                    }}
-                  />
-                </GestureDetector>
-              ) : null,
-            )}
+            {/* 连线把手层：仅选中的那条连线渲染一个圆形拖动把手（原生手势层只此一个） */}
             {edgeGeoms.map((g) =>
               selectedEdge === g.edgeKey ? (
                 <GestureDetector key={`eh_${g.id}`} gesture={edgeHandleGesture}>

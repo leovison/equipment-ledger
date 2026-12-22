@@ -7,6 +7,7 @@ import { StatusBar } from 'expo-status-bar';
 import { LogBox } from 'react-native';
 import Toast from 'react-native-toast-message';
 import { Provider } from '@/components/Provider';
+import { installGlobalErrorHandler } from '@/utils/diag';
 
 import '../global.css';
 
@@ -17,6 +18,9 @@ LogBox.ignoreLogs([
 
 // 阻止原生启动图自动隐藏，由自定义启动封面接管后手动隐藏
 void SplashScreen.preventAutoHideAsync().catch(() => undefined);
+
+// 未捕获 JS 异常写入诊断日志（ELA 管理页可查看），便于定位闪退
+installGlobalErrorHandler();
 
 export default function RootLayout() {
   const [coverDone, setCoverDone] = useState(false);
