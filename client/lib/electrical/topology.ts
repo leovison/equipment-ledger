@@ -13,82 +13,101 @@ import type {
   LossSummary,
   VoltageLevel,
 } from './types';
-import { upstreamCodeOf } from './types';
+import { splitUpstreamRef, upstreamCodeOf } from './types';
 
 /** 计算单个设备是否带电（基于上游关系，按拓扑序传播） */
 export function computeEnergized(devices: ElectricalDevice[]): Map<string, boolean> {
-  // 建立 code -> id 映射，便于按编码查找
-  const codeToId = new Map<string, string>();
-  for (const d of devices) codeToId.set(d.code, d.id);
+  // 建立 code -> 设备映射，便于按编码查找
+  const byCode = new Map<string, ElectricalDevice>();
+  for (const d of devices) byCode.set(d.code, d);
 
-  // 迭代固定点：联络开关（tieSwitch）不分上下游、两侧连接设备带电互通，
-  // 会形成双向依赖，无法用单向 DFS 处理，因此改为迭代计算直到稳定。
-  const energized = new Map<string, boolean>();
-  for (const d of devices) energized.set(d.id, false);
+  /**
+   * 节点值表。节点有两类：
+   * - 设备节点：key = device.id
+   * - 联络开关触点节点：key = `${device.id}#C1` / `${device.id}#C2`
+   *
+   * 联络开关按两个触点建模（需求：两端设备互为上游，靠母线侧触点带电即显示带电；
+   * 任一开关合闸则两开关中间段带电）：
+   * - 触点 C1 连接 tieConnections[0]，触点 C2 连接 tieConnections[1]；
+   * - 对方是联络开关时可指定对方触点（CODE#C1 / CODE#C2），否则按设备节点直连；
+   * - 同一开关的 C1、C2 之间只有在合闸（switchedOn）时才导通；
+   * - 开关本体带电 = 任一触点带电（不再要求自身合闸）。
+   */
+  const nodeVal = new Map<string, boolean>();
 
-  const upstreamOf = (d: ElectricalDevice): string[] => {
-    const ids: string[] = [];
-    for (const code of d.upstreamCodes) {
-      const upId = codeToId.get(upstreamCodeOf(code));
-      if (upId) ids.push(upId);
+  /** 把上游/联络引用解析成节点 key；解析不到返回 null */
+  const resolveNode = (raw: string): string | null => {
+    const { code, port } = splitUpstreamRef(raw);
+    const target = byCode.get(code);
+    if (!target) return null;
+    if ((port === 'C1' || port === 'C2') && target.type === 'tieSwitch') {
+      return `${target.id}#${port}`;
     }
-    return ids;
+    // 联络开关作为别的设备的上游时，只有合闸才向下游送电（触点带电不等于开关导通）
+    if (target.type === 'tieSwitch') return `${target.id}#THRU`;
+    return target.id;
   };
-  const connOf = (d: ElectricalDevice): string[] => {
-    const ids: string[] = [];
-    for (const code of d.tieConnections ?? []) {
-      const id = codeToId.get(upstreamCodeOf(code));
-      if (id) ids.push(id);
-    }
-    return ids;
-  };
+  const val = (node: string | null): boolean => (node ? nodeVal.get(node) === true : false);
 
-  const guard = Math.max(16, devices.length * 4 + 8);
-  let changed = true;
-  let round = 0;
-  // 反向映射：连接了某设备的所有合闸联络开关（switchedOn 在迭代中不变，只需构建一次）
-  const tieByConn = new Map<string, ElectricalDevice[]>();
+  // 预解析，避免每轮迭代重复解析字符串
+  const upstreamNodes = new Map<string, (string | null)[]>();
+  const tieContacts = new Map<string, { c1: string | null; c2: string | null }>();
   for (const d of devices) {
-    if (d.type !== 'tieSwitch' || !d.switchedOn) continue;
-    for (const code of d.tieConnections ?? []) {
-      const id = codeToId.get(upstreamCodeOf(code));
-      if (!id) continue;
-      const arr = tieByConn.get(id) ?? [];
-      arr.push(d);
-      tieByConn.set(id, arr);
+    upstreamNodes.set(d.id, d.upstreamCodes.map(resolveNode));
+    if (d.type === 'tieSwitch') {
+      const refs = d.tieConnections ?? [];
+      tieContacts.set(d.id, {
+        c1: refs[0] ? resolveNode(refs[0]) : null,
+        c2: refs[1] ? resolveNode(refs[1]) : null,
+      });
     }
   }
-  while (changed && round < guard) {
-    round += 1;
-    changed = false;
+
+  const guard = Math.max(16, devices.length * 6 + 16);
+  for (let round = 0; round < guard; round += 1) {
+    let changed = false;
     for (const d of devices) {
       let v: boolean;
       if (d.type === 'tieSwitch') {
-        // 联络开关：合闸（投运）且任一侧连接设备带电则自身带电
-        const conns = connOf(d);
-        v = d.switchedOn && conns.some((id) => energized.get(id) === true);
-      } else {
-        const ups = upstreamOf(d);
-        v = ups.length === 0 ? d.switchedOn : d.switchedOn && ups.some((id) => energized.get(id) === true);
-      }
-      // 联络传导增强（双向导通）：任一合闸联络开关连接本设备且任一侧带电 → 本设备带电；
-      // 用 OR 增强而非单独传导轮覆盖，避免电源点被基础规则反复重置为失电
-      const ties = tieByConn.get(d.id);
-      if (ties) {
-        for (const t of ties) {
-          if (connOf(t).some((id) => energized.get(id) === true)) {
-            v = true;
-            break;
-          }
+        const c = tieContacts.get(d.id) ?? { c1: null, c2: null };
+        // 触点从所连对象取电
+        const rawC1 = val(c.c1);
+        const rawC2 = val(c.c2);
+        // 合闸时两触点导通：任一触点带电，另一触点也带电（中间段带电）
+        const c1 = rawC1 || (d.switchedOn && rawC2);
+        const c2 = rawC2 || (d.switchedOn && rawC1);
+        const k1 = `${d.id}#C1`;
+        const k2 = `${d.id}#C2`;
+        if (c1 !== (nodeVal.get(k1) === true)) {
+          nodeVal.set(k1, c1);
+          changed = true;
         }
+        if (c2 !== (nodeVal.get(k2) === true)) {
+          nodeVal.set(k2, c2);
+          changed = true;
+        }
+        // 导通值：合闸且任一侧带电，才向把它当作上游的下游设备送电
+        const thru = d.switchedOn && (c1 || c2);
+        if (thru !== (nodeVal.get(`${d.id}#THRU`) === true)) {
+          nodeVal.set(`${d.id}#THRU`, thru);
+          changed = true;
+        }
+        // 开关本体：任一侧触点带电即带电（靠母线侧带电，开关即显示带电）
+        v = c1 || c2;
+      } else {
+        const ups = upstreamNodes.get(d.id) ?? [];
+        v = ups.length === 0 ? d.switchedOn : d.switchedOn && ups.some((n) => val(n));
       }
-      if (v !== energized.get(d.id)) {
-        energized.set(d.id, v);
+      if (v !== (nodeVal.get(d.id) === true)) {
+        nodeVal.set(d.id, v);
         changed = true;
       }
     }
+    if (!changed) break;
   }
 
+  const energized = new Map<string, boolean>();
+  for (const d of devices) energized.set(d.id, nodeVal.get(d.id) === true);
   return energized;
 }
 

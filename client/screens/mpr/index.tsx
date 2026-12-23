@@ -248,6 +248,9 @@ export default function MprPage() {
             <Text className="text-white text-xl font-bold">PMS</Text>
           </View>
           <View className="flex-row items-center gap-3">
+            <Pressable onPress={() => router.push('/backup', { scope: 'mpr' })} className="p-1.5 active:opacity-70">
+              <Ionicons name="folder-open-outline" size={22} color="#FFFFFF" />
+            </Pressable>
             <Pressable onPress={handleExport} className="p-1.5 active:opacity-70">
               <Ionicons name="cloud-download-outline" size={22} color="#FFFFFF" />
             </Pressable>

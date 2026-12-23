@@ -230,6 +230,19 @@ export default function ManageScreen() {
           </View>
         )}
 
+        {/* 数据备份与恢复：电气图数据（含图形位置、连线走线微调）可单独或与台账一起备份 */}
+        <View style={styles.diagCard}>
+          <Text style={styles.diagTitle}>数据备份与恢复</Text>
+          <Text style={styles.diagHint}>
+            备份包含数据清单、图片视频和电气图位置信息；恢复时用备份覆盖当前数据。
+          </Text>
+          <View style={styles.diagRow}>
+            <Pressable style={styles.diagBtn} onPress={() => router.push('/backup', { scope: 'ela' })}>
+              <Text style={styles.diagBtnText}>打开备份与恢复</Text>
+            </Pressable>
+          </View>
+        </View>
+
         {/* 维护与诊断：布局重置（电气图排版异常/闪退自愈）+ 诊断日志查看 */}
         <View style={styles.diagCard}>
           <Text style={styles.diagTitle}>维护与诊断</Text>

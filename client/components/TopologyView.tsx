@@ -221,47 +221,113 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
   const edges = useMemo(() => {
     const byCode = new Map<string, ElectricalDevice>();
     for (const d of devices) byCode.set(d.code, d);
-    // 联络开关连接边收集：固定两个触点（行0=触点1、行1=触点2），
-    // 对方为联络开关时可指定对方触点（CODE#C1/C2）；相同触点对之间只画一根线
-    // （开关1触点2→开关2触点1 与 开关2触点1→开关1触点2 视为同一根线，去重）
-    const tieEdges: {
+
+    type Spec = {
       from: ElectricalDevice;
       to: ElectricalDevice;
-      toContact: number; // 本开关触点 1|2
-      fromContact: number | null; // 对方触点 1|2（对方为联络开关时）
-      conn: string;
-    }[] = [];
-    {
-      const tieKeys = new Set<string>();
-      for (const d of devices) {
-        if (d.type !== 'tieSwitch') continue;
-        (d.tieConnections ?? []).forEach((conn, i) => {
-          const from = byCode.get(upstreamCodeOf(conn));
-          if (!from) return;
-          const toContact = i + 1;
-          const ref = splitUpstreamRef(conn);
-          const fromContact = ref.port === 'C2' ? 2 : ref.port === 'C1' ? 1 : null; // 对方触点：C2→2、C1→1、普通设备无触点
-          const a = `${d.code}#C${toContact}`;
-          const b = `${from.code}${from.type === 'tieSwitch' ? `#C${fromContact ?? 1}` : ''}`;
-          const key = [a, b].sort().join('|');
-          if (tieKeys.has(key)) return;
-          tieKeys.add(key);
-          tieEdges.push({ from, to: d, toContact, fromContact, conn });
-        });
-      }
-    }
-    const list: {
-      from: ElectricalDevice;
-      to: ElectricalDevice;
-      idx: number;
-      cnt: number;
-      port: '1' | '2' | null;
-      toIdx: number;
-      toCnt: number;
       fromContact: number | null;
       toContact: number;
-    }[] = [];
-    // 上游端分组键：双出线变压器按出线端口分组（出线1/出线2 各自独立错开），其余按设备分组
+      port: '1' | '2' | null;
+      ref: string;
+    };
+    const specs: Spec[] = [];
+
+    /** 双出线变压器出线端口（用于分组错开），其余设备返回 null */
+    const portOf = (d: ElectricalDevice, ref: string): '1' | '2' | null => {
+      if (d.type !== 'doubleTransformer') return null;
+      const { port } = splitUpstreamRef(ref);
+      return port === '1' || port === '2' ? port : '1';
+    };
+
+    // ---- 1) 联络开关触点连接边 ----
+    // 触点1 = tieConnections[0]、触点2 = tieConnections[1]；对方为联络开关时可指定对方触点（CODE#C1/C2）。
+    // 两个触点之间的对象相同（互指同一对开关）时只画一根线，触点配对以「对方连回来时用的触点」为准。
+    type TieRec = {
+      self: ElectricalDevice;
+      selfContact: number;
+      other: ElectricalDevice;
+      otherContact: number | null;
+      ref: string;
+    };
+    const recs: TieRec[] = [];
+    for (const d of devices) {
+      if (d.type !== 'tieSwitch') continue;
+      (d.tieConnections ?? []).forEach((conn, i) => {
+        const other = byCode.get(upstreamCodeOf(conn));
+        if (!other) return;
+        const { port } = splitUpstreamRef(conn);
+        recs.push({
+          self: d,
+          selfContact: i + 1,
+          other,
+          otherContact:
+            other.type === 'tieSwitch' && (port === 'C1' || port === 'C2')
+              ? port === 'C1'
+                ? 1
+                : 2
+              : null,
+          ref: conn,
+        });
+      });
+    }
+    const consumed = new Set<TieRec>();
+    for (const r of recs) {
+      if (consumed.has(r)) continue;
+      consumed.add(r);
+      // 对方也是联络开关，且它有一个触点连回本开关：两点之间对象相同 → 合并为一根线
+      const back =
+        r.other.type === 'tieSwitch'
+          ? recs.find((x) => x !== r && !consumed.has(x) && x.self.id === r.other.id && x.other.id === r.self.id)
+          : undefined;
+      if (back) {
+        consumed.add(back);
+        specs.push({
+          from: r.other,
+          to: r.self,
+          fromContact: back.selfContact,
+          toContact: r.selfContact,
+          port: portOf(r.other, back.ref),
+          ref: back.ref,
+        });
+        continue;
+      }
+      specs.push({
+        from: r.other,
+        to: r.self,
+        fromContact: r.otherContact,
+        toContact: r.selfContact,
+        port: portOf(r.other, r.ref),
+        ref: r.ref,
+      });
+    }
+
+    // ---- 2) 普通上游边（与已画的联络边端点完全相同则跳过，避免重复连线）----
+    const nodeKey = (d: ElectricalDevice, contact: number | null, port: '1' | '2' | null): string => {
+      if (d.type === 'tieSwitch') return `${d.id}#C${contact ?? 1}`;
+      if (d.type === 'doubleTransformer' && port) return `${d.id}#${port}`;
+      return d.id;
+    };
+    const pairKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
+    const drawn = new Set<string>();
+    for (const s of specs) {
+      drawn.add(pairKey(nodeKey(s.from, s.fromContact, s.port), nodeKey(s.to, s.toContact, null)));
+    }
+    for (const d of devices) {
+      for (const up of d.upstreamCodes) {
+        const from = byCode.get(upstreamCodeOf(up));
+        if (!from) continue;
+        const { port } = splitUpstreamRef(up);
+        const fromContact =
+          from.type === 'tieSwitch' ? (port === 'C2' ? 2 : port === 'C1' ? 1 : null) : null;
+        const p = portOf(from, up);
+        const key = pairKey(nodeKey(from, fromContact, p), nodeKey(d, null, null));
+        if (drawn.has(key)) continue;
+        drawn.add(key);
+        specs.push({ from, to: d, fromContact, toContact: 1, port: p, ref: up });
+      }
+    }
+
+    // ---- 3) 分组计数与索引（按最终边集统计，保证多路出线错开不重叠）----
     const fromKey = (f: ElectricalDevice, up: string): string => {
       if (f.type === 'doubleTransformer') {
         const { port } = splitUpstreamRef(up);
@@ -271,80 +337,31 @@ export const TopologyView = forwardRef<TopologyViewHandle, Props>(function Topol
     };
     const fromCount = new Map<string, number>();
     const toCount = new Map<string, number>();
-    for (const d of devices) {
-      let toN = 0;
-      for (const up of d.upstreamCodes) {
-        const from = byCode.get(upstreamCodeOf(up));
-        if (from) {
-          const key = fromKey(from, up);
-          fromCount.set(key, (fromCount.get(key) ?? 0) + 1);
-          toN += 1;
-        }
-      }
-      if (toN > 0) toCount.set(d.id, toN);
-      // 联络开关：触点对去重后的连接边参与计数
-      if (d.type === 'tieSwitch') {
-        let tieN = 0;
-        for (const te of tieEdges) {
-          if (te.to.id !== d.id) continue;
-          const key = fromKey(te.from, te.conn);
-          fromCount.set(key, (fromCount.get(key) ?? 0) + 1);
-          tieN += 1;
-        }
-        if (tieN > 0) toCount.set(d.id, tieN);
-      }
+    for (const s of specs) {
+      const key = fromKey(s.from, s.ref);
+      fromCount.set(key, (fromCount.get(key) ?? 0) + 1);
+      toCount.set(s.to.id, (toCount.get(s.to.id) ?? 0) + 1);
     }
     const fromIdx = new Map<string, number>();
     const toIdx = new Map<string, number>();
-    for (const d of devices) {
-      for (const up of d.upstreamCodes) {
-        const from = byCode.get(upstreamCodeOf(up));
-        if (from) {
-          const key = fromKey(from, up);
-          const idx = fromIdx.get(key) ?? 0;
-          fromIdx.set(key, idx + 1);
-          const tIdx = toIdx.get(d.id) ?? 0;
-          toIdx.set(d.id, tIdx + 1);
-          const { port } = splitUpstreamRef(up);
-          list.push({
-            from,
-            to: d,
-            idx,
-            cnt: fromCount.get(key) ?? 1,
-            port: from.type === 'doubleTransformer' ? (port === '1' || port === '2' ? port : '1') : null,
-            toIdx: tIdx,
-            toCnt: toCount.get(d.id) ?? 1,
-            // 普通上游引用也可指定联络开关对方触点（TS#C1/C2），否则默认触点2（右/下端）
-            fromContact: from.type === 'tieSwitch' ? (port === 'C1' ? 1 : port === 'C2' ? 2 : null) : null,
-            toContact: 1,
-          });
-        }
-      }
-      // 联络开关连接边：from=连接设备、to=联络开关；触点1接入左端/上端、触点2接入右端/下端
-      if (d.type === 'tieSwitch') {
-        for (const te of tieEdges) {
-          if (te.to.id !== d.id) continue;
-          const key = fromKey(te.from, te.conn);
-          const idx = fromIdx.get(key) ?? 0;
-          fromIdx.set(key, idx + 1);
-          const tIdx = toIdx.get(d.id) ?? 0;
-          toIdx.set(d.id, tIdx + 1);
-          const { port } = splitUpstreamRef(te.conn);
-          list.push({
-            from: te.from,
-            to: d,
-            idx,
-            cnt: fromCount.get(key) ?? 1,
-            port: te.from.type === 'doubleTransformer' ? (port === '1' || port === '2' ? port : '1') : null,
-            toIdx: tIdx,
-            toCnt: toCount.get(d.id) ?? 1,
-            fromContact: te.fromContact,
-            toContact: te.toContact,
-          });
-        }
-      }
-    }
-    return list;
+    return specs.map((s) => {
+      const key = fromKey(s.from, s.ref);
+      const idx = fromIdx.get(key) ?? 0;
+      fromIdx.set(key, idx + 1);
+      const tIdx = toIdx.get(s.to.id) ?? 0;
+      toIdx.set(s.to.id, tIdx + 1);
+      return {
+        from: s.from,
+        to: s.to,
+        idx,
+        cnt: fromCount.get(key) ?? 1,
+        port: s.port,
+        toIdx: tIdx,
+        toCnt: toCount.get(s.to.id) ?? 1,
+        fromContact: s.fromContact,
+        toContact: s.toContact,
+      };
+    });
   }, [devices]);
 
   const isOn = useCallback(

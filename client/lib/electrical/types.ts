@@ -131,8 +131,10 @@ export function upstreamCodeOf(raw: string): string {
   return splitUpstreamRef(raw).code;
 }
 
-/** 上游引用的人类可读展示：T2（出线1） */
+/** 上游引用的人类可读展示：T2（出线1）、GS002（触点1） */
 export function formatUpstreamRef(raw: string): string {
   const { code, port } = splitUpstreamRef(raw);
+  if (port === 'C1') return `${code}（触点1）`;
+  if (port === 'C2') return `${code}（触点2）`;
   return port ? `${code}（出线${port}）` : code;
 }

@@ -296,6 +296,9 @@ export default function HomePage() {
             <Text className="text-white/70 text-[11px] mt-1">v{Constants.expoConfig?.version ?? ''}</Text>
           </View>
           <View className="flex-row items-center gap-3">
+            <Pressable onPress={() => router.push('/backup', { scope: 'eql' })} className="p-1.5 active:opacity-70">
+              <Ionicons name="folder-open-outline" size={22} color="#FFFFFF" />
+            </Pressable>
             <Pressable onPress={handleExport} className="p-1.5 active:opacity-70">
               <Ionicons name="cloud-download-outline" size={22} color="#FFFFFF" />
             </Pressable>

@@ -66,6 +66,7 @@ export default function RootLayout() {
           <Stack.Screen name="ela-device-picker" options={{ title: "设备选择" }} />
           <Stack.Screen name="ela-loss-list" options={{ title: "失电处置" }} />
           <Stack.Screen name="ela-import-data" options={{ title: "导入清单" }} />
+          <Stack.Screen name="backup" options={{ title: "数据备份与恢复" }} />
         </Stack>
         {!coverDone && (
           <Animated.View style={[styles.splash, { opacity }]}>
