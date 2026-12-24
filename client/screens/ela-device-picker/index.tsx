@@ -250,7 +250,8 @@ export default function DevicePickerScreen() {
           initialNumToRender={12}
           maxToRenderPerBatch={12}
           windowSize={7}
-          removeClippedSubviews
+          // 同样不用 removeClippedSubviews：Android 上摘挂行视图会先画出空白/残影，出现重影与跳动
+          removeClippedSubviews={false}
           ListFooterComponent={
             !loading && candidates.length > 0 ? (
               <Text style={styles.footerText}>共 {candidates.length} 台设备</Text>

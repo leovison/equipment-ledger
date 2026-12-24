@@ -283,7 +283,13 @@ export default function HomePage() {
   }, [filtered, exporting]);
 
   return (
-    <Screen statusBarStyle="light" safeAreaEdges={['left', 'right', 'bottom']}>
+    <Screen
+      statusBarStyle="light"
+      safeAreaEdges={['left', 'right', 'bottom']}
+      // 列表上方是固定 Header、搜索框不在列表里，不需要 KeyboardAware 包装：
+      // 关掉后 FlatList 保持原生组件，避免 Animated 包装 + 额外布局监听放大虚拟化抖动。
+      keyboardAware={false}
+    >
       {/* 顶部核电蓝 Header（沉浸式，背景延伸到状态栏） */}
       <View
         className="bg-[#0E5FAF] px-4 pb-4 rounded-b-2xl"
@@ -386,11 +392,19 @@ export default function HomePage() {
           />
         )}
         contentContainerStyle={{ padding: 16, paddingTop: 8 }}
-        // 虚拟化参数：只保留少量行，滚出屏幕的缩略图随之释放，降低 Bitmap 堆压力
+        // 虚拟化参数：只控制渲染批次与缓存窗口，不再使用 removeClippedSubviews。
+        // v23 为压 Bitmap 堆加上的 removeClippedSubviews 正是「上下滑动重影 + 列表不停跳动」的根因：
+        // Android 会把滚出屏幕的行整棵从原生视图树里摘掉（行内还嵌着横向 ScrollView 和图片），
+        // 回滚时再挂回去，重挂瞬间会先画空白或上一行残影，看起来就是顶部条目内容反复闪烁重影；
+        // 摘挂同时扰动列表测量，内容跟着上下跳。改由窗口大小与批次控制内存。
         initialNumToRender={8}
         maxToRenderPerBatch={8}
-        windowSize={5}
-        removeClippedSubviews
+        updateCellsBatchingPeriod={50}
+        windowSize={7}
+        removeClippedSubviews={false}
+        // Screen 已按 keyboardAware={false} 关闭键盘避让包装，这里自行声明键盘行为
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={NUCLEAR_BLUE} />}
         ListEmptyComponent={
           <View className="items-center py-20 px-8">

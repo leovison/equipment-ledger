@@ -84,6 +84,15 @@ interface ScreenProps {
   safeAreaEdges?: Edge[];
   /** 自定义容器样式 */
   style?: ViewStyle;
+  /**
+   * 是否给页面内的滚动容器套一层键盘避让（默认 true）。
+   *
+   * 只读长列表页建议传 false：设为 true 时页面里的 FlatList 会被替换成
+   * KeyboardAwareFlatList（Animated 包装 + 额外的 onLayout/onContentSizeChange 监听），
+   * 对「列表上方是固定 Header、输入框不在列表内」的页面没有任何收益，
+   * 反而会在 Android 上放大虚拟化抖动。传 false 后页面内滚动容器保持原生组件。
+   */
+  keyboardAware?: boolean;
 }
 
 type KeyboardAwareProps = {
@@ -188,6 +197,7 @@ const RawScreen = ({
   statusBarColor = 'transparent',
   safeAreaEdges = ['top', 'left', 'right', 'bottom'],
   style,
+  keyboardAware = true,
 }: ScreenProps) => {
   const insets = useSafeAreaInsets();
   const [keyboardShown, setKeyboardShown] = React.useState(false);
@@ -332,7 +342,7 @@ const RawScreen = ({
         // 页面自身已处理滚动，不启用全局键盘避让，保证固定底部栏不随键盘上移
         childIsNativeScrollable ? (
           <View style={[styles.innerContainer, style]}>
-            {wrapScrollableWithKeyboardAvoid(children)}
+            {keyboardAware ? wrapScrollableWithKeyboardAvoid(children) : children}
           </View>
         ) : (
           <TouchableWithoutFeedback onPress={Keyboard.dismiss} disabled={Platform.OS === 'web'}>
